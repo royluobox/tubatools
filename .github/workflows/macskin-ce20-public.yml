@@ -52,10 +52,20 @@ jobs:
                 try { '{0} | {1} | {2}' -f $_.Current.ControlType.ProgrammaticName, $_.Current.AutomationId, $_.Current.Name } catch {}
               } | Where-Object { $_ })
             }
-            $target = $null
+            $skip = $window.FindAll($scope, $all) | Where-Object {
+            $_.Current.AutomationId -eq 'CloseButton' -and $_.Current.Name -match '^\u8df3\u8fc7\u8bbe\u7f6e$|^Skip' -and -not $_.Current.IsOffscreen
+          } | Select-Object -First 1
+          if ($skip) {
+            $skipPattern = $null
+            if (!$skip.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$skipPattern)) { throw 'First-run Skip button not invokable' }
+            $skipPattern.Invoke()
+            Write-Host 'Closed the first-run onboarding using its visible Skip button.'
+            Start-Sleep -Seconds 3
+          }
+          $target = $null
             for ($i=0; $i -lt 20; $i++) {
               $target = $window.FindAll($scope, $all) | Where-Object {
-                try { $_.Current.Name -match '\u6211\u7684\u7535\u8111|\u6b64\u7535\u8111|^(My|This) (Computer|PC)$' -and -not $_.Current.IsOffscreen -and $_.Current.IsEnabled } catch { $false }
+                try { $_.Current.AutomationId -eq 'NavComputer' -and -not $_.Current.IsOffscreen -and $_.Current.IsEnabled } catch { $false }
               } | Select-Object -First 1
               if ($target) { break }
               Start-Sleep -Seconds 1
