@@ -199,6 +199,11 @@ jobs:
                 })
               }
               $before=@(BoardIds)
+              # A first-run CE board creates its stock cards in memory and writes on the first mutation.
+              if ($before.Count -eq 0) {
+                if ((Snapshot) -notmatch 'Hardware') { throw 'Could not establish the clean stock board' }
+                $before=@('Model','Cpu','Gpu','Memory','Disk','Session','Quick','Recent','Frequent','Folder','Locks','Network','Temperature')
+              }
               $beforeOptions=@(TileOptions)
               Act $add
               Start-Sleep -Seconds 2
@@ -221,7 +226,7 @@ jobs:
               Save-Ui $label
               $after=@(BoardIds)
               $new=@($after | Where-Object { $_ -notin $before })
-              if ($new.Count -ne 1 -or @($before | Where-Object { $_ -notin $after }).Count -ne 0) { throw "Expected one persisted card addition: before=$($before.Count) after=$($after.Count) new=$($new.Count)" }
+              if ($new.Count -ne 1 -or $new[0] -ne 'Time' -or @($before | Where-Object { $_ -notin $after }).Count -ne 0) { throw "Expected one persisted card addition: before=$($before.Count) after=$($after.Count) new=$($new.Count)" }
               Write-Host "PASS: CE 2.0 persisted one new card: $($new[0])"
               $scroll=By-Id 'Scroller' 12
               $scrollPattern=$null
