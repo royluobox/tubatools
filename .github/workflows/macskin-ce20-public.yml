@@ -183,21 +183,76 @@ jobs:
               $add=By-Id 'Add' 18
               Save-Ui $label
               Write-Host 'PASS: candidate navigated from the MacSkin sidebar to the real CE 2.0 board.'
+              $settings=Join-Path $env:LOCALAPPDATA 'TubaWinUi3/settings.json'
+              function BoardIds {
+                if (!(Test-Path $settings)) { return }
+                try {
+                  $raw=(Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json).'Computer.Widgets'
+                  if ($raw) { @($raw | ConvertFrom-Json) | ForEach-Object { if ($_.Id) { [string]$_.Id } } }
+                } catch {}
+              }
+              function TileOptions {
+                @($window.FindAll($scope,$all) | ForEach-Object {
+                  try {
+                    if ($_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $_.Current.Name -match ' \u00b7 ') { $_.Current.Name }
+                  } catch {}
+                })
+              }
+              $before=@(BoardIds)
+              $beforeOptions=@(TileOptions)
               Act $add
               Start-Sleep -Seconds 2
               $label='widget-picker'
               Save-Ui $label
               $rootUi=[Windows.Automation.AutomationElement]::RootElement
-              $choice=Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::MenuItem -and $x.Current.IsEnabled -and $x.Current.Name } 10
+              function Save-Menu([string]$filename) {
+                @($rootUi.FindAll($scope,$all) | ForEach-Object {
+                  try { if ($_.Current.ProcessId -eq $guest.Id -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::MenuItem -and !$_.Current.IsOffscreen) { $_.Current.Name } } catch {}
+                }) | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $out $filename)
+              }
+              Save-Menu 'add-menu.txt'
+              $choice=Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::MenuItem -and $x.Current.IsEnabled -and $x.Current.Name } 12
               if (!$choice) { throw 'Widget menu opened but no enabled built-in choice was located' }
               $chosen=$choice.Current.Name
+              Write-Host "Invoking widget menu item: $chosen"
               Act $choice
               $label='widget-added'
-              Start-Sleep -Seconds 2
+              Start-Sleep -Seconds 3
               Save-Ui $label
-              $rendered=Find-Ui $window {param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::Text -and $x.Current.Name -eq $chosen} 12
-              if (!$rendered) { throw 'Selected card title was not found on the board' }
-              Write-Host "PASS: selected widget title appeared on the CE 2.0 board: $chosen"
+              $after=@(BoardIds)
+              $new=@($after | Where-Object { $_ -notin $before })
+              if ($new.Count -ne 1 -or @($before | Where-Object { $_ -notin $after }).Count -ne 0) { throw "Expected one persisted card addition: before=$($before.Count) after=$($after.Count) new=$($new.Count)" }
+              Write-Host "PASS: CE 2.0 persisted one new card: $($new[0])"
+              $options=Find-Ui $window {param($x)
+                $x.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
+                $x.Current.Name -match ' \u00b7 ' -and
+                $x.Current.Name.StartsWith($chosen,[StringComparison]::OrdinalIgnoreCase)
+              } 10
+              if (!$options) {
+                $newOptions=@(TileOptions | Where-Object { $_ -notin $beforeOptions })
+                if ($newOptions.Count -eq 1) {
+                  $newName=$newOptions[0]
+                  $options=Find-Ui $window {param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $x.Current.Name -eq $newName} 8
+                }
+              }
+              if (!$options) { throw 'New card persisted but its options control was not located' }
+              Act $options
+              Start-Sleep -Seconds 1
+              $label='widget-options'
+              Save-Ui $label
+              Save-Menu 'remove-menu.txt'
+              $remove=Find-Ui $rootUi {param($x)
+                $x.Current.ProcessId -eq $guest.Id -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::MenuItem -and
+                $x.Current.IsEnabled -and $x.Current.Name -match '(?i)^(Remove|Delete)\b|^\u5220\u9664|^\u79fb\u9664'
+              } 10
+              if (!$remove) { throw 'Could not locate Remove in the new card options menu' }
+              Act $remove
+              Start-Sleep -Seconds 3
+              $label='widget-removed'
+              Save-Ui $label
+              $final=@(BoardIds)
+              if ($final.Count -ne $before.Count -or @($final | Where-Object { $_ -notin $before }).Count -ne 0) { throw 'Removing the card did not restore the baseline board' }
+              Write-Host 'PASS: real widget add and remove restored the original board.'
             } else {
               if ($widget) { throw 'CE 1.9.3 unexpectedly has a widget navigation button' }
               Write-Host 'PASS: candidate is active on CE 1.9.3 and the widget route is not added.'
@@ -221,6 +276,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: macskin-candidate-${{ matrix.version }}
-          path: ${{ runner.temp }}/macskin-gallery-evidence
+          path: ${{ runner.temp }}/macskin-candidate-evidence
           retention-days: 3
           if-no-files-found: warn
