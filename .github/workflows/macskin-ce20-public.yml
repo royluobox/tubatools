@@ -286,10 +286,28 @@ jobs:
               Start-Sleep -Seconds 2
               $t=Get-Toggle (Find-Glass)
               if ($t.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) { throw 'Glass off state not confirmed' }
-              Act (By-Id 'MacSkin.Navigation:hardware' 20)
+              Write-Host 'Glass toggle is off; restarting into a fresh UIA tree after the shell rebuild.'
+              [void]$guest.CloseMainWindow()
+              if (!$guest.WaitForExit(12000) -or $guest.ExitCode -ne 0) { throw 'Non-glass host did not close cleanly' }
+              $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+              $window=$null
+              for ($i=0;$i -lt 60;$i++) {
+                $guest.Refresh()
+                if ($guest.HasExited) { throw "Non-glass host exited while starting: $($guest.ExitCode)" }
+                if ($guest.MainWindowHandle -ne 0) {
+                  $fresh=[Windows.Automation.AutomationElement]::FromHandle($guest.MainWindowHandle)
+                  if ($fresh -and !$fresh.Current.IsOffscreen -and $fresh.Current.ProcessId -eq $guest.Id) { $window=$fresh; break }
+                }
+                Start-Sleep -Seconds 1
+              }
+              if (!$window) { throw 'No visible non-glass window after restart' }
+              Act (By-Id 'MacSkin.Navigation:hardware' 45)
               Save-Ui 'solid-fallback-hardware'
-              [void](By-Id 'MacSkin.Navigation:all' 12)
-              Write-Host 'PASS: disabled glass through the real appearance toggle and the non-glass shell still navigates. No hardware-accelerated parity claim.'
+              Act (By-Id 'MacSkin.Navigation:appearance' 20)
+              $t=Get-Toggle (Find-Glass)
+              if ($t.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) { throw 'Glass setting did not persist across restart' }
+              Save-Ui 'glass-off-persisted'
+              Write-Host 'PASS: disabled glass using real UI, persisted across normal restart, then used hardware navigation in the non-glass shell. No hardware-accelerated parity claim.'
             } catch { $glassIssue=$_.Exception.Message; Save-Ui 'glass-fallback-failure'; Write-Warning $glassIssue }
             if ($glassIssue) { throw "Non-glass/DPI smoke not confirmed: $glassIssue" }
             $crashes=@(Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$started;Id=1000,1001,1026} -ErrorAction SilentlyContinue |
