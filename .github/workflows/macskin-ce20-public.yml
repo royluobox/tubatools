@@ -1,4 +1,4 @@
-name: MacSkin public Windows regression
+name: MacSkin CE 2.0 candidate Windows regression
 'on':
   push:
     branches: [qa/macskin-ce20-public]
@@ -15,9 +15,81 @@ jobs:
           - version: '1.9.3'
             sha: FED544591805C607A91E6E1A4ED0089B3C8A02FC94BDBA0888F8618779C96040
     runs-on: windows-latest
-    timeout-minutes: 18
+    timeout-minutes: 30
     steps:
-      - name: Install and activate exact public MacSkin through the gallery
+      - name: Build and stage the source-only MacSkin candidate
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $qa=Join-Path $env:RUNNER_TEMP 'macskin-source-qa'
+          New-Item -ItemType Directory $qa | Out-Null
+          $pkg=Join-Path $qa 'baseline.nupkg'
+          & curl.exe -fsSL --retry 2 --max-time 120 'https://api.nuget.org/v3-flatcontainer/tubatools.macskin/2.1.1/tubatools.macskin.2.1.1.nupkg' -o $pkg
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $pkg).Hash -ne '9110D6081F7445B2EDF14F6AE6D19E15034CE08D6B450F04579773B9FD85A58B') { throw 'Public source package hash mismatch' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z=[IO.Compression.ZipFile]::OpenRead($pkg)
+          try { [IO.Compression.ZipFileExtensions]::ExtractToFile($z.GetEntry('SOURCES.zip'),(Join-Path $qa 'SOURCES.zip')) } finally { $z.Dispose() }
+          $src=Join-Path $qa 'release'
+          Expand-Archive (Join-Path $qa 'SOURCES.zip') $src
+          $sidebar=Join-Path $src 'src/MacSkin/Chrome/ModernShell.Sidebar.cs'
+          $project=Join-Path $src 'src/MacSkin/MacSkin.csproj'
+          $nav=[IO.File]::ReadAllText($sidebar)
+          $needle='        AddNav(top, "hardware",'
+          if ([regex]::Matches($nav,[regex]::Escape($needle)).Count -ne 1) { throw 'Unexpected sidebar baseline' }
+          $patch=@(
+            '        // Reuse the native route when the host exposes the CE 2.0 widget board.',
+            '        // Older hosts do not advertise this item, so their sidebar stays unchanged.',
+            '        var widget = _nav?.MenuItems.OfType<NavigationViewItem>()',
+            '            .FirstOrDefault(item => string.Equals(item.Tag as string, "computer", StringComparison.OrdinalIgnoreCase));',
+            '        if (widget is { Visibility: Visibility.Visible })',
+            '            AddNav(top, "computer", widget.Content as string ?? "Widgets", "all", () => Navigate("computer"));'
+          )
+          $newline = if ($nav.Contains("`r`n")) { "`r`n" } else { "`n" }
+          $utf8=New-Object Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText($sidebar,$nav.Replace($needle,($patch -join $newline)+$newline+$needle),$utf8)
+          $xml=[IO.File]::ReadAllText($project)
+          if ([regex]::Matches($xml,'<Version>2\.1\.1</Version>').Count -ne 1) { throw 'Unexpected project version' }
+          $notes='<PackageReleaseNotes>Restore access to the native desktop widget board on hosts that provide it; older host navigation is unchanged.</PackageReleaseNotes>'
+          $xml=$xml.Replace('<Version>2.1.1</Version>','<Version>2.1.2</Version>')
+          if ($xml -match '<PackageReleaseNotes>') {
+            $xml=[regex]::Replace($xml,'<PackageReleaseNotes>[\s\S]*?</PackageReleaseNotes>',$notes)
+          } else {
+            $xml=$xml.Replace('<Version>2.1.2</Version>',('<Version>2.1.2</Version>'+$newline+'    '+$notes))
+          }
+          [IO.File]::WriteAllText($project,$xml,$utf8)
+          $dotnet=(Get-Command dotnet).Source
+          if (!(& $dotnet --list-sdks | Where-Object { $_ -match '^10\.0\.400 ' })) {
+            $bootstrap=Join-Path $qa 'dotnet-install.ps1'
+            & curl.exe -fsSL --retry 2 'https://dot.net/v1/dotnet-install.ps1' -o $bootstrap
+            if ($LASTEXITCODE -ne 0) { throw '.NET SDK installer download failed' }
+            $sdkdir=Join-Path $qa 'sdk'
+            & $bootstrap -Version '10.0.400' -InstallDir $sdkdir -NoPath
+            $dotnet=Join-Path $sdkdir 'dotnet.exe'
+          }
+          Push-Location $src
+          try {
+            if ((& $dotnet --version | Select-Object -Last 1) -ne '10.0.400') {
+              '{"sdk":{"version":"10.0.400","rollForward":"disable"}}' | Set-Content -Encoding ascii 'global.json'
+            }
+            if ((& $dotnet --version | Select-Object -Last 1) -ne '10.0.400') { throw 'Incorrect SDK' }
+            $art=Join-Path $qa 'built'
+            & $dotnet pack $project -c Release -o $art
+            if ($LASTEXITCODE -ne 0) { throw 'Candidate pack failed' }
+            $candidate=Join-Path $art 'Tubatools.MacSkin.2.1.2.nupkg'
+            & $dotnet run --project tools/PackageAudit/PackageAudit.csproj -c Release -- $candidate
+            if ($LASTEXITCODE -ne 0) { throw 'Candidate package audit failed' }
+            $stateDir=Join-Path $env:LOCALAPPDATA 'TubaWinUi3/Plugins'
+            if (Test-Path $stateDir) { throw 'Expected clean plugin state on ephemeral runner' }
+            New-Item -ItemType Directory $stateDir -Force | Out-Null
+            '[]' | Set-Content -Encoding ascii (Join-Path $stateDir 'installed.json')
+            & python tools/install_plugin.py --package $candidate
+            if ($LASTEXITCODE -ne 0) { throw 'Candidate local installation failed' }
+            $dll=Join-Path $stateDir 'tubatools.macskin/2.1.2/plugin/MacSkin.dll'
+            $dllHash=(Get-FileHash $dll).Hash
+            Write-Host "CI package hash $((Get-FileHash $candidate).Hash); installed MacSkin.dll hash $dllHash"
+            if ($dllHash -ne 'C23635636853C9151FED6F6EDD61A1CA76B227610D7328D1200773D04ADA4F59') { Write-Warning 'CI binary differs from the separately built local binary; do not claim that the local binary was tested.' }
+          } finally { Pop-Location }
+      - name: Verify the candidate shell and live board navigation
         shell: powershell
         env:
           QA_VERSION: ${{ matrix.version }}
@@ -26,7 +98,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing
-          $out = Join-Path $env:RUNNER_TEMP 'macskin-gallery-evidence'
+          $out = Join-Path $env:RUNNER_TEMP 'macskin-candidate-evidence'
           New-Item -ItemType Directory -Path $out | Out-Null
           $url = ("https://github.com/luolangaga/tubatools/releases/download/v$env:QA_VERSION/TubaWinUi3_Portable_$($env:QA_VERSION)_x64.zip")
           $zip = Join-Path $env:RUNNER_TEMP 'ce200.zip'
@@ -98,62 +170,44 @@ jobs:
             }
             $label='startup'
             Save-Ui $label
-            $nupkg=Join-Path $env:RUNNER_TEMP 'tubatools.macskin.2.1.1.nupkg'
-            & curl.exe --fail --silent --show-error --location --retry 1 --max-time 45 'https://api.nuget.org/v3-flatcontainer/tubatools.macskin/2.1.1/tubatools.macskin.2.1.1.nupkg' -o $nupkg
-            if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $nupkg -Algorithm SHA256).Hash -ne '9110D6081F7445B2EDF14F6AE6D19E15034CE08D6B450F04579773B9FD85A58B') { throw 'Public MacSkin package does not match the audited baseline' }
             try {
-              $label='gallery'
-              Act (By-Id 'CommunityNavItem')
-              $search=By-Id 'PluginsSearchBox' 30
-              $edit=Find-Ui $search { param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::Edit -and $x.Current.IsEnabled } 30
-              if (!$edit) { throw 'Gallery query control has no visible Edit element' }
-              $value=$null
-              if (!$edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value)) { throw 'Gallery query has no ValuePattern' }
-              $value.SetValue('Tubatools.MacSkin')
-              Act (By-Id 'PluginsRefresh' 45)
-              $available=By-Id 'PluginsAvailableList' 30
-              $identity=Find-Ui $available { param($x) $x.Current.Name -match '^(Tubatools\.MacSkin|macOS \u5916\u89c2)$' } 40
-              if (!$identity) { throw 'Official gallery did not return the expected MacSkin card' }
+            $label='candidate-shell'
+            [void](By-Id 'MacSkin.Navigation:appearance' 55)
+            Save-Ui $label
+            $widget=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Navigation:computer' -and $x.Current.IsEnabled} 8
+            if ($env:QA_VERSION -eq '2.0.0') {
+              if (!$widget) { throw 'Candidate active but native widget route not found' }
+              Act $widget
+              $label='widget-board'
+              [void](By-Id 'ComputerTitle' 30)
+              $add=By-Id 'Add' 18
               Save-Ui $label
-              $button=$null
-              for ($e=$identity; $e -and !$button; $e=[Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($e)) {
-                if ($e.Current.AutomationId -eq 'PluginsAvailableList' -or $e.Current.ProcessId -ne $guest.Id) { break }
-                $button=Find-Ui $e { param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $x.Current.Name -match '^Install$|^\u5b89\u88c5$' } 1
-              }
-              if (!$button) { throw 'Install control was not found within the MacSkin card' }
-              Act $button
-              $label='details'
-              $install=By-Id 'PluginsDetailInstall'
+              Write-Host 'PASS: candidate navigated from the MacSkin sidebar to the real CE 2.0 board.'
+              Act $add
+              Start-Sleep -Seconds 2
+              $label='widget-picker'
               Save-Ui $label
-              $detailTree=@(Snapshot)
-              if (-not ($detailTree -match '\|\s*v2\.1\.1\s*$') -or -not ($detailTree -match '(Tubatools\.MacSkin|macOS \u5916\u89c2)')) { throw 'Gallery detail did not show intended MacSkin 2.1.1; nothing installed' }
-              Act $install
-              $label='installed'
-              $appearance=By-Id 'MacSkin.Navigation:appearance' 65
-              $label='active'
+              $rootUi=[Windows.Automation.AutomationElement]::RootElement
+              $choice=Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::MenuItem -and $x.Current.IsEnabled -and $x.Current.Name } 10
+              if (!$choice) { throw 'Widget menu opened but no enabled built-in choice was located' }
+              $chosen=$choice.Current.Name
+              Act $choice
+              $label='widget-added'
+              Start-Sleep -Seconds 2
               Save-Ui $label
-              $hasMacWidget = @(Snapshot) -match 'MacSkin\.Navigation:computer|\|\s*(Widgets|\u5c0f\u7ec4\u4ef6)\s*$'
-              if ($hasMacWidget) { throw 'Unexpected: the 2.1.1 active shell already advertises a widget route' }
-              Act $appearance
-              $label='appearance'
-              $enabled=By-Id 'MacSkin.Appearance.enabled' 35
-              $toggle=$null
-              if (!$enabled.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$toggle) -or $toggle.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { throw 'MacSkin styling was visible but switch was not reported On' }
-              $toggle.Toggle()
-              $label='disabled'
-              $native=By-Id 'CommunityNavItem' 35
-              Save-Ui $label
-              if ($env:QA_VERSION -eq '2.0.0') {
-                Act (By-Id 'NavComputer' 15)
-                [void](By-Id 'ComputerTitle' 20)
-                $label='widget-native'
-                Save-Ui $label
-                Write-Host 'Confirmed the CE 2.0 widget entry and page returned after disabling public MacSkin 2.1.1.'
-              } else {
-                if (@(Snapshot) -match 'NavComputer') { throw 'Unexpected native widget destination on CE 1.9.3' }
-                Write-Host 'Public MacSkin 2.1.1 enabled and disabled on CE 1.9.3; this host has no native widget board.'
-              }
-            } finally { Save-Ui ($label + '-final') }
+              $rendered=Find-Ui $window {param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::Text -and $x.Current.Name -eq $chosen} 12
+              if (!$rendered) { throw 'Selected card title was not found on the board' }
+              Write-Host "PASS: selected widget title appeared on the CE 2.0 board: $chosen"
+            } else {
+              if ($widget) { throw 'CE 1.9.3 unexpectedly has a widget navigation button' }
+              Write-Host 'PASS: candidate is active on CE 1.9.3 and the widget route is not added.'
+            }
+            $label='hardware'
+            Act (By-Id 'MacSkin.Navigation:hardware' 20)
+            Start-Sleep -Seconds 2
+            Save-Ui $label
+            if ($guest.HasExited) { throw 'Host exited during candidate navigation' }
+          } finally { Save-Ui ($label + '-final') }
           } finally {
             try {
               Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$started; Level=2} -ErrorAction SilentlyContinue |
@@ -162,11 +216,11 @@ jobs:
             } catch {}
             if (!$guest.HasExited) { [void]$guest.CloseMainWindow(); if (!$guest.WaitForExit(8000)) { Stop-Process -Id $guest.Id -ErrorAction SilentlyContinue } }
           }
-      - name: Save public-only runner evidence
+      - name: Save runtime snapshots only
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: macskin-gallery-${{ matrix.version }}
+          name: macskin-candidate-${{ matrix.version }}
           path: ${{ runner.temp }}/macskin-gallery-evidence
           retention-days: 3
           if-no-files-found: warn
