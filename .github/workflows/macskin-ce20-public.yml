@@ -24,6 +24,12 @@ jobs:
           $qa=Join-Path $env:RUNNER_TEMP 'macskin-source-qa'
           New-Item -ItemType Directory $qa | Out-Null
           $pkg=Join-Path $qa 'baseline.nupkg'
+          $publicIndex=Join-Path $qa 'public-versions.json'
+          & curl.exe -fsSL --retry 2 --max-time 35 'https://api.nuget.org/v3-flatcontainer/tubatools.macskin/index.json' -o $publicIndex
+          if ($LASTEXITCODE -eq 0) {
+            $versions=(Get-Content -LiteralPath $publicIndex -Raw | ConvertFrom-Json).versions
+            Write-Host ("Public NuGet version presence: 2.1.1=" + ('2.1.1' -in $versions) + "; 2.1.2=" + ('2.1.2' -in $versions))
+          } else { Write-Warning 'Could not read the public NuGet version index' }
           & curl.exe -fsSL --retry 2 --max-time 120 'https://api.nuget.org/v3-flatcontainer/tubatools.macskin/2.1.1/tubatools.macskin.2.1.1.nupkg' -o $pkg
           if ($LASTEXITCODE -ne 0 -or (Get-FileHash $pkg).Hash -ne '9110D6081F7445B2EDF14F6AE6D19E15034CE08D6B450F04579773B9FD85A58B') { throw 'Public source package hash mismatch' }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -176,7 +182,8 @@ jobs:
           }
             function Find-Ui($root, [scriptblock]$test, [int]$seconds=15) {
               for ($si=0; $si -lt $seconds; $si++) {
-                $found=$root.FindAll($scope,$all) | Where-Object {
+                try { $elements=$root.FindAll($scope,$all) } catch { Start-Sleep -Seconds 1; continue }
+                $found=$elements | Where-Object {
                   try { -not $_.Current.IsOffscreen -and (& $test $_) } catch { $false }
                 } | Select-Object -First 1
                 if ($found) { return $found }
@@ -398,16 +405,92 @@ jobs:
               Save-Ui ($label + '-failure')
             }
           
+            $appearanceIssue=$null
+            $label='theme-settings'
+            try {
+              Act (By-Id 'MacSkin.Navigation:settings')
+              $selector=Find-Ui $window {param($x)
+                $x.Current.AutomationId -in @('ThemeSelector','MacSkin.Popup:ThemeSelector') -and $x.Current.IsEnabled
+              } 18
+              if (!$selector) {
+                $jump=Find-Ui $window {param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::ComboBox -and $x.Current.Name -match 'Filter|Group|Category|\u5206\u7ec4'} 4
+                if ($jump) {
+                  $pattern=$null
+                  if ($jump.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)) { $pattern.Expand() }
+                  $rootUi=[Windows.Automation.AutomationElement]::RootElement
+                  $group=Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and $x.Current.Name -match '^(Appearance.*layout|\u5916\u89c2\u548c\u5e03\u5c40)$'} 10
+                  if ($group) { Act $group }
+                }
+                $selector=Find-Ui $window {param($x)
+                  $x.Current.AutomationId -in @('ThemeSelector','MacSkin.Popup:ThemeSelector') -and $x.Current.IsEnabled
+                } 8
+              }
+              if (!$selector) { throw 'Could not locate the visible theme selector' }
+              function Select-Theme([string]$name,[int]$index,[string]$pattern) {
+                $combo=Find-Ui $window {param($x)
+                  $x.Current.AutomationId -in @('ThemeSelector','MacSkin.Popup:ThemeSelector') -and $x.Current.IsEnabled
+                } 15
+                if (!$combo) { throw "No theme selector for $name" }
+                $expand=$null
+                if ($combo.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$expand)) { $expand.Expand() }
+                else { Act $combo }
+                $desktop=[Windows.Automation.AutomationElement]::RootElement
+                $option=Find-Ui $desktop {param($x)
+                  $x.Current.ProcessId -eq $guest.Id -and $x.Current.IsEnabled -and (
+                    $x.Current.AutomationId -eq "MacSkin.PopupItem:ThemeSelector:$index" -or
+                    ($x.Current.ControlType -in @([Windows.Automation.ControlType]::ListItem,[Windows.Automation.ControlType]::MenuItem) -and $x.Current.Name -match $pattern)
+                  )
+                } 12
+                if (!$option) { throw "No visible theme option for $name" }
+                Act $option
+                Start-Sleep -Seconds 2
+                $settingsDocument=Join-Path $env:LOCALAPPDATA 'TubaWinUi3/settings.json'
+                $actual=(Get-Content -LiteralPath $settingsDocument -Raw | ConvertFrom-Json).Theme
+                if ($actual -ne $name) { throw "Theme selection $name not persisted: $actual" }
+                [void](By-Id 'MacSkin.Navigation:hardware' 18)
+                Save-Ui ("theme-" + $name)
+                Write-Host "PASS: theme $name persisted and the MacSkin shell remained active."
+              }
+              Select-Theme 'light' 1 '^(Light|\u6d45\u8272)$'
+              Select-Theme 'dark' 2 '^(Dark|\u6df1\u8272)$'
+              $transform=$null
+              $original=$window.Current.BoundingRectangle
+              if (!$window.TryGetCurrentPattern([Windows.Automation.TransformPattern]::Pattern,[ref]$transform) -or !$transform.Current.CanResize) {
+                throw 'Runner/window does not expose UIA resize'
+              }
+              $requestedWidth=[Math]::Max(900,[int]$original.Width-160)
+              $requestedHeight=[Math]::Max(650,[int]$original.Height-100)
+              $transform.Resize($requestedWidth,$requestedHeight)
+              Start-Sleep -Seconds 2
+              $changed=$window.Current.BoundingRectangle
+              if ([Math]::Abs($changed.Width-$original.Width) -lt 40 -and [Math]::Abs($changed.Height-$original.Height) -lt 40) { throw 'Window dimensions did not materially change' }
+              Act (By-Id 'MacSkin.Navigation:hardware' 18)
+              Save-Ui 'resized-hardware'
+              $transform.Resize($original.Width,$original.Height)
+              Write-Host "PASS: resized from $($original.Width)x$($original.Height) to $($changed.Width)x$($changed.Height) and hardware remained reachable."
+            } catch {
+              $appearanceIssue=$_.Exception.Message
+              Save-Ui 'theme-or-resize-failure'
+              Write-Warning ("Theme/resize coverage pending: " + $appearanceIssue)
+            }
             $label='uninstall-menu'
             Open-Installed
             $installed=By-Id 'PluginsInstalledList'
-            $menuButton=Find-Ui $installed {param($x)
-              $x.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $x.Current.IsEnabled -and
-                [string]::IsNullOrWhiteSpace($x.Current.Name)
-            } 15
+            Write-Host 'Installed list found; waiting for live card ellipsis.'
+            $menuButton=Find-Ui $window {param($x)
+              if ($x.Current.ControlType -ne [Windows.Automation.ControlType]::Button -or !$x.Current.IsEnabled -or
+                ![string]::IsNullOrWhiteSpace($x.Current.Name)) { return $false }
+              $anc=$x
+              for ($depth=0; $depth -lt 20 -and $anc; $depth++) {
+                if ($anc.Current.AutomationId -eq 'PluginsInstalledList') { return $true }
+                $anc=[Windows.Automation.TreeWalker]::RawViewWalker.GetParent($anc)
+              }
+              return $false
+            } 20
             Save-Ui $label
             if (!$menuButton) { throw 'Could not locate the installed card ellipsis within its list' }
             Act $menuButton
+            Write-Host 'Activated native card ellipsis; looking for the Uninstall command.'
             $rootUi=[Windows.Automation.AutomationElement]::RootElement
             $uninstall=Find-Ui $rootUi {param($x)
               $x.Current.ProcessId -eq $guest.Id -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::MenuItem -and
@@ -415,6 +498,7 @@ jobs:
             } 12
             if (!$uninstall) { throw 'Uninstall option was not available in the installed card menu' }
             Act $uninstall
+            Write-Host 'Invoked the Uninstall command; checking persisted plugin state.'
             Wait-PluginState 'removed'
             Stop-Guest
             $label='uninstalled-stock'
@@ -441,6 +525,7 @@ jobs:
             Save-Ui $label
             Write-Host 'PASS: signed public 2.1.1 is active after candidate uninstall and rollback.'
             if ($navIssue) { throw "Tab smoke not confirmed: $navIssue" }
+            if ($appearanceIssue) { throw "Theme/resize smoke not confirmed: $appearanceIssue" }
           } finally { Save-Ui ($label + '-final') }
           } finally {
             try {
