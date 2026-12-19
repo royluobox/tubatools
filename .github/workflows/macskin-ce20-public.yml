@@ -55,7 +55,7 @@ jobs:
             $target = $null
             for ($i=0; $i -lt 20; $i++) {
               $target = $window.FindAll($scope, $all) | Where-Object {
-                try { $_.Current.Name -match '我的电脑|此电脑|^(My|This) (Computer|PC)$' -and -not $_.Current.IsOffscreen -and $_.Current.IsEnabled } catch { $false }
+                try { $_.Current.Name -match '\u6211\u7684\u7535\u8111|\u6b64\u7535\u8111|^(My|This) (Computer|PC)$' -and -not $_.Current.IsOffscreen -and $_.Current.IsEnabled } catch { $false }
               } | Select-Object -First 1
               if ($target) { break }
               Start-Sleep -Seconds 1
@@ -75,7 +75,7 @@ jobs:
             $after = @(Snapshot)
             $after | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $out 'after.txt')
             $added = @(Compare-Object -ReferenceObject $before -DifferenceObject $after | Where-Object SideIndicator -eq '=>' | Select-Object -ExpandProperty InputObject)
-            if (-not ($added -match '处理器|显卡|主板|内存|硬件|小组件|Processor|Graphics|Motherboard|Memory|Hardware|Widget')) { throw 'Navigation was invoked but expected hardware-page content was not observed' }
+            if (-not ($added -match '\u5904\u7406\u5668|\u663e\u5361|\u4e3b\u677f|\u5185\u5b58|\u786c\u4ef6|\u5c0f\u7ec4\u4ef6|Processor|Graphics|Motherboard|Memory|Hardware|Widget')) { throw 'Navigation was invoked but expected hardware-page content was not observed' }
             $window.SetFocus()
             Start-Sleep -Seconds 1
             $r = $window.Current.BoundingRectangle
