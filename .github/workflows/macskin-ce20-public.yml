@@ -86,8 +86,21 @@ jobs:
             $after | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $out 'after.txt')
             $added = @(Compare-Object -ReferenceObject $before -DifferenceObject $after | Where-Object SideIndicator -eq '=>' | Select-Object -ExpandProperty InputObject)
             if (-not ($added -match '\u5904\u7406\u5668|\u663e\u5361|\u4e3b\u677f|\u5185\u5b58|\u786c\u4ef6|\u5c0f\u7ec4\u4ef6|Processor|Graphics|Motherboard|Memory|Hardware|Widget')) { throw 'Navigation was invoked but expected hardware-page content was not observed' }
-            $window.SetFocus()
+            Write-Host 'Hardware widget navigation produced new matching UI controls.'
+            Add-Type -TypeDefinition @'
+            using System;
+            using System.Runtime.InteropServices;
+            public static class QaForeground {
+                [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+                [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint processId);
+                [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+            }
+            '@
+            [void][QaForeground]::SetForegroundWindow($guest.MainWindowHandle)
             Start-Sleep -Seconds 1
+            $fgPid = [uint32]0
+            [void][QaForeground]::GetWindowThreadProcessId([QaForeground]::GetForegroundWindow(),[ref]$fgPid)
+            if ($fgPid -ne $guest.Id) { throw 'Cannot verify screenshot belongs to foreground test host' }
             $r = $window.Current.BoundingRectangle
             if ($r.Width -lt 300 -or $r.Height -lt 200 -or $r.Width -gt 5000 -or $r.Height -gt 4000) { throw 'Invalid visible window bounds' }
             $bitmap = [Drawing.Bitmap]::new([int]$r.Width,[int]$r.Height)
