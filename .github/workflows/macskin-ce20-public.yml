@@ -358,24 +358,7 @@ jobs:
             Wait-PluginState 'enabled'
             Save-Ui $label
             $label='disabled'
-            Act (Gallery-Button '^(Disable|Turn off|\u505c\u7528|\u7981\u7528)
-          } finally {
-            try {
-              Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$started; Level=2} -ErrorAction SilentlyContinue |
-                Where-Object Message -match 'TubaWinUi3' | Select-Object TimeCreated,Id,ProviderName,Message |
-                Out-File -Encoding UTF8 -LiteralPath (Join-Path $out 'windows-app-errors.txt')
-            } catch {}
-            if (!$guest.HasExited) { [void]$guest.CloseMainWindow(); if (!$guest.WaitForExit(8000)) { Stop-Process -Id $guest.Id -ErrorAction SilentlyContinue } }
-          }
-      - name: Save runtime snapshots only
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: macskin-candidate-${{ matrix.version }}
-          path: ${{ runner.temp }}/macskin-candidate-evidence
-          retention-days: 3
-          if-no-files-found: warn
-)
+            Act (Gallery-Button '^(Disable|Turn off|\u505c\u7528|\u7981\u7528)$')
             Wait-PluginState 'disabled'
             Stop-Guest
             $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
@@ -387,24 +370,7 @@ jobs:
           
             $label='enabled-again'
             Open-Installed
-            Act (Gallery-Button '^(Enable|Turn on|\u542f\u7528)
-          } finally {
-            try {
-              Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$started; Level=2} -ErrorAction SilentlyContinue |
-                Where-Object Message -match 'TubaWinUi3' | Select-Object TimeCreated,Id,ProviderName,Message |
-                Out-File -Encoding UTF8 -LiteralPath (Join-Path $out 'windows-app-errors.txt')
-            } catch {}
-            if (!$guest.HasExited) { [void]$guest.CloseMainWindow(); if (!$guest.WaitForExit(8000)) { Stop-Process -Id $guest.Id -ErrorAction SilentlyContinue } }
-          }
-      - name: Save runtime snapshots only
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: macskin-candidate-${{ matrix.version }}
-          path: ${{ runner.temp }}/macskin-candidate-evidence
-          retention-days: 3
-          if-no-files-found: warn
-)
+            Act (Gallery-Button '^(Enable|Turn on|\u542f\u7528)$')
             Wait-PluginState 'enabled'
             Stop-Guest
             $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
