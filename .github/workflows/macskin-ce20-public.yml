@@ -1,29 +1,39 @@
-name: MacSkin CE 2.0 public baseline
+name: MacSkin public Windows regression
 'on':
   push:
     branches: [qa/macskin-ce20-public]
 permissions: {}
 jobs:
-  public-baseline:
-    name: Unskinned CE 2.0.0 graphical preflight
+  gallery-matrix:
     if: github.repository == 'royluobox/tubatools'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '2.0.0'
+            sha: 1E0D65959657056ABCC678BFFBCB646062A0CDD22EF618F3D96CE4FBC4C26BB7
+          - version: '1.9.3'
+            sha: FED544591805C607A91E6E1A4ED0089B3C8A02FC94BDBA0888F8618779C96040
     runs-on: windows-latest
     timeout-minutes: 18
     steps:
-      - name: Verify official binary and exercise the hardware page
+      - name: Install and activate exact public MacSkin through the gallery
         shell: powershell
+        env:
+          QA_VERSION: ${{ matrix.version }}
+          QA_SHA: ${{ matrix.sha }}
         run: |
           $ErrorActionPreference = 'Stop'
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing
-          $out = Join-Path $env:RUNNER_TEMP 'macskin-ce20-evidence'
+          $out = Join-Path $env:RUNNER_TEMP 'macskin-gallery-evidence'
           New-Item -ItemType Directory -Path $out | Out-Null
-          $url = 'https://github.com/luolangaga/tubatools/releases/download/v2.0.0/TubaWinUi3_Portable_2.0.0_x64.zip'
+          $url = ("https://github.com/luolangaga/tubatools/releases/download/v$env:QA_VERSION/TubaWinUi3_Portable_$($env:QA_VERSION)_x64.zip")
           $zip = Join-Path $env:RUNNER_TEMP 'ce200.zip'
           & curl.exe --fail --silent --show-error --location --retry 2 --max-time 180 $url -o $zip
           if ($LASTEXITCODE -ne 0) { throw 'Official portable download failed' }
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
-          if ($hash -ne '1E0D65959657056ABCC678BFFBCB646062A0CDD22EF618F3D96CE4FBC4C26BB7') { throw 'Official host hash mismatch' }
+          if ($hash -ne $env:QA_SHA) { throw 'Official host hash mismatch' }
           $root = Join-Path $env:RUNNER_TEMP 'ce200'
           Expand-Archive -LiteralPath $zip -DestinationPath $root
           $exes = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter 'TubaWinUi3.exe')
@@ -116,11 +126,98 @@ jobs:
             } catch {}
             if (!$guest.HasExited) { [void]$guest.CloseMainWindow(); if (!$guest.WaitForExit(8000)) { Stop-Process -Id $guest.Id -ErrorAction SilentlyContinue } }
           }
+          
+            function Find-Ui($root, [scriptblock]$test, [int]$seconds=15) {
+              for ($si=0; $si -lt $seconds; $si++) {
+                $found=$root.FindAll($scope,$all) | Where-Object {
+                  try { -not $_.Current.IsOffscreen -and (& $test $_) } catch { $false }
+                } | Select-Object -First 1
+                if ($found) { return $found }
+                Start-Sleep -Seconds 1
+              }
+              return $null
+            }
+            function By-Id([string]$id,[int]$seconds=15) {
+              $e=Find-Ui $window { param($x) $x.Current.AutomationId -eq $id } $seconds
+              if (!$e) { throw "Visible control not found: $id" }
+              return $e
+            }
+            function Act($e) {
+              $p=$null
+              if ($e.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$p)) { $p.Invoke(); return }
+              if ($e.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$p)) { $p.Select(); return }
+              throw "No invoke/select for $($e.Current.AutomationId) $($e.Current.Name)"
+            }
+            function Save-Ui([string]$label) {
+              @(Snapshot) | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $out ($label + '.txt'))
+            }
+            $label='startup'
+            Save-Ui $label
+            $nupkg=Join-Path $env:RUNNER_TEMP 'tubatools.macskin.2.1.1.nupkg'
+            & curl.exe --fail --silent --show-error --location --retry 1 --max-time 45 'https://api.nuget.org/v3-flatcontainer/tubatools.macskin/2.1.1/tubatools.macskin.2.1.1.nupkg' -o $nupkg
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $nupkg -Algorithm SHA256).Hash -ne '9110D6081F7445B2EDF14F6AE6D19E15034CE08D6B450F04579773B9FD85A58B') { throw 'Public MacSkin package does not match the audited baseline' }
+            try {
+              $label='gallery'
+              Act (By-Id 'CommunityNavItem')
+              $search=By-Id 'PluginsSearchBox' 30
+              $edit=Find-Ui $search { param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::Edit }
+              if (!$edit) { throw 'Gallery query control has no visible Edit element' }
+              $value=$null
+              if (!$edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value)) { throw 'Gallery query has no ValuePattern' }
+              $value.SetValue('Tubatools.MacSkin')
+              Act (By-Id 'PluginsRefresh' 45)
+              $available=By-Id 'PluginsAvailableList' 30
+              $identity=Find-Ui $available { param($x) $x.Current.Name -match '^(Tubatools\.MacSkin|macOS \u5916\u89c2)$' } 40
+              if (!$identity) { throw 'Official gallery did not return the expected MacSkin card' }
+              Save-Ui $label
+              $button=$null
+              for ($e=$identity; $e -and !$button; $e=[Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($e)) {
+                if ($e.Current.AutomationId -eq 'PluginsAvailableList' -or $e.Current.ProcessId -ne $guest.Id) { break }
+                $button=Find-Ui $e { param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $x.Current.Name -match '^Install$|^\u5b89\u88c5$' } 1
+              }
+              if (!$button) { throw 'Install control was not found within the MacSkin card' }
+              Act $button
+              $label='details'
+              $install=By-Id 'PluginsDetailInstall'
+              Save-Ui $label
+              $detailTree=@(Snapshot)
+              if (-not ($detailTree -match '\|\s*v2\.1\.1\s*$') -or -not ($detailTree -match '(Tubatools\.MacSkin|macOS \u5916\u89c2)')) { throw 'Gallery detail did not show intended MacSkin 2.1.1; nothing installed' }
+              Act $install
+              $label='installed'
+              $done=Find-Ui $window { param($x) $x.Current.Name -match 'Installation complete|Installed successfully|\u5b89\u88c5\u5b8c\u6210' -or $x.Current.AutomationId -eq 'MacSkin.AppearanceEntry' } 65
+              Save-Ui $label
+              if (!$done) { throw 'Gallery install did not show success or register the MacSkin appearance entry' }
+              $entry=Find-Ui $window { param($x) $x.Current.AutomationId -eq 'MacSkin.AppearanceEntry' } 15
+              if (!$entry) {
+                Act (By-Id 'PluginsDetailBack')
+                $entry=By-Id 'MacSkin.AppearanceEntry' 18
+              }
+              Act $entry
+              $label='appearance'
+              $enabled=By-Id 'MacSkin.Appearance.enabled' 35
+              Save-Ui $label
+              $toggle=$null
+              if (!$enabled.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$toggle)) { throw 'MacSkin enable control has no TogglePattern' }
+              if ($toggle.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { $toggle.Toggle() }
+              $applied=Find-Ui $window { param($x) $x.Current.Name -match '\u5df2\u542f\u7528\u5168\u65b0\u5916\u89c2' } 40
+              $label='active'
+              Save-Ui $label
+              if (!$applied) { throw 'Appearance opened but MacSkin did not report applied styling' }
+              Write-Host "MacSkin 2.1.1 was installed through the official gallery and reported active styling on CE $env:QA_VERSION. Lifecycle, themes, widget parity and visual review remain separate."
+            } finally { Save-Ui ($label + '-final') }
+          } finally {
+            try {
+              Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$started; Level=2} -ErrorAction SilentlyContinue |
+                Where-Object Message -match 'TubaWinUi3' | Select-Object TimeCreated,Id,ProviderName,Message |
+                Out-File -Encoding UTF8 -LiteralPath (Join-Path $out 'windows-app-errors.txt')
+            } catch {}
+            if (!$guest.HasExited) { [void]$guest.CloseMainWindow(); if (!$guest.WaitForExit(8000)) { Stop-Process -Id $guest.Id -ErrorAction SilentlyContinue } }
+          }
       - name: Save public-only runner evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ce200-public-baseline
-          path: ${{ runner.temp }}/macskin-ce20-evidence
+          name: macskin-gallery-${{ matrix.version }}
+          path: ${{ runner.temp }}/macskin-gallery-evidence
           retention-days: 3
           if-no-files-found: warn
