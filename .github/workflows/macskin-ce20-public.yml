@@ -1,0 +1,111 @@
+name: MacSkin CE 2.0 public baseline
+'on':
+  push:
+    branches: [qa/macskin-ce20-public]
+permissions: {}
+jobs:
+  public-baseline:
+    name: Unskinned CE 2.0.0 graphical preflight
+    if: github.repository == 'royluobox/tubatools'
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - name: Verify official binary and exercise the hardware page
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing
+          $out = Join-Path $env:RUNNER_TEMP 'macskin-ce20-evidence'
+          New-Item -ItemType Directory -Path $out | Out-Null
+          $url = 'https://github.com/luolangaga/tubatools/releases/download/v2.0.0/TubaWinUi3_Portable_2.0.0_x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'ce200.zip'
+          & curl.exe --fail --silent --show-error --location --retry 2 --max-time 180 $url -o $zip
+          if ($LASTEXITCODE -ne 0) { throw 'Official portable download failed' }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
+          if ($hash -ne '1E0D65959657056ABCC678BFFBCB646062A0CDD22EF618F3D96CE4FBC4C26BB7') { throw 'Official host hash mismatch' }
+          $root = Join-Path $env:RUNNER_TEMP 'ce200'
+          Expand-Archive -LiteralPath $zip -DestinationPath $root
+          $exes = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter 'TubaWinUi3.exe')
+          if ($exes.Count -ne 1) { throw 'Expected exactly one official host executable' }
+          $exe = $exes[0]
+          $env:TUBA_SCREENSHOT_NOELEVATE = '1'
+          $started = Get-Date
+          $guest = Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+          try {
+            Write-Host "Windows $([Environment]::OSVersion.Version); interactive=$([Environment]::UserInteractive); host $($exe.VersionInfo.ProductVersion); SHA256 $hash; PID $($guest.Id)"
+            $window = $null
+            for ($i=0; $i -lt 60; $i++) {
+              $guest.Refresh()
+              if ($guest.HasExited) { throw "Unskinned host exited: $($guest.ExitCode)" }
+              if ($guest.MainWindowHandle -ne 0) {
+                $candidate = [Windows.Automation.AutomationElement]::FromHandle($guest.MainWindowHandle)
+                if ($candidate -and $candidate.Current.ProcessId -eq $guest.Id -and -not $candidate.Current.IsOffscreen) { $window=$candidate; break }
+              }
+              Start-Sleep -Seconds 1
+            }
+            if (!$window) { throw 'No interactive unskinned host window' }
+            $all = [Windows.Automation.Condition]::TrueCondition
+            $scope = [Windows.Automation.TreeScope]::Descendants
+            function Snapshot {
+              @($window.FindAll($scope, $all) | ForEach-Object {
+                try { '{0} | {1} | {2}' -f $_.Current.ControlType.ProgrammaticName, $_.Current.AutomationId, $_.Current.Name } catch {}
+              } | Where-Object { $_ })
+            }
+            $target = $null
+            for ($i=0; $i -lt 20; $i++) {
+              $target = $window.FindAll($scope, $all) | Where-Object {
+                try { $_.Current.Name -match '我的电脑|此电脑|^(My|This) (Computer|PC)$' -and -not $_.Current.IsOffscreen -and $_.Current.IsEnabled } catch { $false }
+              } | Select-Object -First 1
+              if ($target) { break }
+              Start-Sleep -Seconds 1
+            }
+            $before = @(Snapshot)
+            $before | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $out 'before.txt')
+            if (!$target) { throw 'Visible hardware navigation control not found' }
+            $acted=$false
+            for ($e=$target; $e -and !$acted; $e=[Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($e)) {
+              if ($e.Current.ProcessId -ne $guest.Id) { break }
+              $pattern=$null
+              if ($e.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern)) { $pattern.Select(); $acted=$true; break }
+              if ($e.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) { $pattern.Invoke(); $acted=$true; break }
+            }
+            if (!$acted) { throw 'Could not invoke the hardware navigation control' }
+            Start-Sleep -Seconds 3
+            $after = @(Snapshot)
+            $after | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $out 'after.txt')
+            $added = @(Compare-Object -ReferenceObject $before -DifferenceObject $after | Where-Object SideIndicator -eq '=>' | Select-Object -ExpandProperty InputObject)
+            if (-not ($added -match '处理器|显卡|主板|内存|硬件|小组件|Processor|Graphics|Motherboard|Memory|Hardware|Widget')) { throw 'Navigation was invoked but expected hardware-page content was not observed' }
+            $window.SetFocus()
+            Start-Sleep -Seconds 1
+            $r = $window.Current.BoundingRectangle
+            if ($r.Width -lt 300 -or $r.Height -lt 200 -or $r.Width -gt 5000 -or $r.Height -gt 4000) { throw 'Invalid visible window bounds' }
+            $bitmap = [Drawing.Bitmap]::new([int]$r.Width,[int]$r.Height)
+            try {
+              $graphics = [Drawing.Graphics]::FromImage($bitmap)
+              try { $graphics.CopyFromScreen([int]$r.Left,[int]$r.Top,0,0,$bitmap.Size) } finally { $graphics.Dispose() }
+              $colors = [Collections.Generic.HashSet[int]]::new()
+              for ($x=8; $x -lt $bitmap.Width; $x+=16) { for ($y=8; $y -lt $bitmap.Height; $y+=16) { [void]$colors.Add($bitmap.GetPixel($x,$y).ToArgb()) } }
+              if ($colors.Count -lt 12) { throw 'Blank or unusable screen capture' }
+              $bitmap.Save((Join-Path $out 'hardware-page.png'),[Drawing.Imaging.ImageFormat]::Png)
+              Write-Host "Capture color samples: $($colors.Count); review screenshot to confirm correct window."
+            } finally { $bitmap.Dispose() }
+            $guest.Refresh()
+            if ($guest.HasExited) { throw 'Host exited during the interaction' }
+            Write-Host 'Unskinned baseline probe completed; does not test MacSkin.'
+          } finally {
+            try {
+              Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$started; Level=2} -ErrorAction SilentlyContinue |
+                Where-Object Message -match 'TubaWinUi3' | Select-Object TimeCreated,Id,ProviderName,Message |
+                Out-File -Encoding UTF8 -LiteralPath (Join-Path $out 'windows-app-errors.txt')
+            } catch {}
+            if (!$guest.HasExited) { [void]$guest.CloseMainWindow(); if (!$guest.WaitForExit(8000)) { Stop-Process -Id $guest.Id -ErrorAction SilentlyContinue } }
+          }
+      - name: Save public-only runner evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ce200-public-baseline
+          path: ${{ runner.temp }}/macskin-ce20-evidence
+          retention-days: 3
+          if-no-files-found: warn
