@@ -428,6 +428,60 @@ jobs:
               Save-Ui $label
               Write-Host 'PASS: real library query filters to the known empty state, clears, and built-in tools are reachable.'
             } catch { $searchIssue=$_.Exception.Message; Save-Ui 'library-search-failure'; Write-Warning $searchIssue }
+            $label='glass-fallback'
+            $glassIssue=$null
+            try {
+              Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class MacSkinDpiProbe { [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window); }'
+              $guest.Refresh()
+              $dpi=[MacSkinDpiProbe]::GetDpiForWindow($guest.MainWindowHandle)
+              if ($dpi -lt 96) { throw "Invalid DPI measurement: $dpi" }
+              Write-Host "Measured runner effective window DPI: $dpi. This is one real display-scaling mode, not a multi-monitor DPI transition."
+              Act (By-Id 'MacSkin.Navigation:appearance' 20)
+              Start-Sleep -Seconds 2
+              Save-Ui $label
+              function Find-Glass {
+                $glass=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Appearance.glass' -and $x.Current.IsEnabled } 4
+                if ($glass) { return $glass }
+                $scrollers=@($window.FindAll($scope,$all) | Where-Object {
+                  try { !$_.Current.IsOffscreen -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Pane } catch { $false }
+                })
+                foreach ($scroller in $scrollers) {
+                  $sp=$null
+                  try {
+                    if (!$scroller.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern,[ref]$sp) -or !$sp.Current.VerticallyScrollable) { continue }
+                    foreach ($percent in @(35,65,90)) {
+                      $sp.SetScrollPercent(-1,$percent)
+                      $glass=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Appearance.glass' -and $x.Current.IsEnabled } 2
+                      if ($glass) { return $glass }
+                    }
+                  } catch {}
+                }
+                throw 'Could not locate a visible MacSkin glass toggle in its appearance UI'
+              }
+              function Get-Toggle($e) {
+                $p=$null
+                if (!$e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$p)) {
+                  throw "Missing Toggle pattern: $($e.Current.AutomationId)"
+                }
+                return $p
+              }
+              $g=Find-Glass
+              $t=Get-Toggle $g
+              if ($t.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) {
+                $t.Toggle()
+                Start-Sleep -Seconds 2
+                $t=Get-Toggle (Find-Glass)
+              }
+              if ($t.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { throw 'Glass on state not confirmed' }
+              $t.Toggle()
+              Start-Sleep -Seconds 2
+              $t=Get-Toggle (Find-Glass)
+              if ($t.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) { throw 'Glass off state not confirmed' }
+              Act (By-Id 'MacSkin.Navigation:hardware' 20)
+              Save-Ui 'solid-fallback-hardware'
+              [void](By-Id 'MacSkin.Navigation:all' 12)
+              Write-Host 'PASS: disabled glass through the real appearance toggle and the non-glass shell still navigates. No hardware-accelerated parity claim.'
+            } catch { $glassIssue=$_.Exception.Message; Save-Ui 'glass-fallback-failure'; Write-Warning $glassIssue }
             $label='uninstall-menu'
             Open-Installed
             $installed=By-Id 'PluginsInstalledList'
@@ -482,6 +536,11 @@ jobs:
             if ($navIssue) { throw "Tab smoke not confirmed: $navIssue" }
             if ($appearanceIssue) { throw "Theme/resize smoke not confirmed: $appearanceIssue" }
             if ($searchIssue) { throw "Library search smoke not confirmed: $searchIssue" }
+            if ($glassIssue) { throw "Non-glass/DPI smoke not confirmed: $glassIssue" }
+            $crashes=@(Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$started;Id=1000,1001,1026} -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match '(?i)TubaWinUi3\.exe|MacSkin\.dll' })
+            if ($crashes.Count -gt 0) { throw "Host/plugin crash events in the runner: $($crashes.Count)" }
+            Write-Host 'PASS: no matching application crash event in the test window.'
           } finally { Save-Ui ($label + '-final') }
           } finally {
             try {
