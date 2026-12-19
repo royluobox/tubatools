@@ -78,6 +78,36 @@ jobs:
             $candidate=Join-Path $art 'Tubatools.MacSkin.2.1.2.nupkg'
             & $dotnet run --project tools/PackageAudit/PackageAudit.csproj -c Release -- $candidate
             if ($LASTEXITCODE -ne 0) { throw 'Candidate package audit failed' }
+            $expected = @{
+              'Tubatools.MacSkin.nuspec'='86D4C503D6E7F17BBFD00ECD12A214117B83231702A3CC47E2D856ADBDC1CADF'
+              'tubatools.json'='F9EBB27927E14E742901EF052BF3762D404010766CA0D9506D79AE2708DDC9D3'
+              'assets/home-banner-dark.png'='3AE94FC2982CA1CB52911B544EDDF912DA68EDC14ACAC88851FDED8E04BE486F'
+              'assets/home-banner.png'='30A6FE72FAFC74175C6558B9BF4F4031026E08EED87FCFE0439117F922F3CF66'
+              'assets/icon.svg'='D6DFE065E686489C052C6DA523580B607A6A1E905D8CCD6D0CA1C1A65746FF66'
+              'plugin/MacSkin.CursorBridge.dll'='A811926E083CA1DD70B324F3D5F6253983CFB19A7F335D256D9178DB17AB3D90'
+              'plugin/MacSkin.deps.json'='D2739A8D9C7256A7D355D68A343E5F93CBA7D3285B2D0FADEB8BA87DC966F798'
+              'plugin/MacSkin.dll'='C23635636853C9151FED6F6EDD61A1CA76B227610D7328D1200773D04ADA4F59'
+              'plugin/WinUI.Composition.Hlsl.Projection.dll'='3A1322E8579C9F5C81D8B3921DA06FA0BBF93DD64EFBABC70042307CAE773A30'
+              'plugin/WinUI.Composition.Hlsl.dll'='BE2672E1F62D324663BE6593699C97AEF9FF8E38A3667198C48B70A1D37E7FAE'
+              'plugin/licenses/AppleCursor/LICENSE.txt'='B506D1619AAEC697F71D1230AF32190C46777BF541E68F0FA6BF54D48F72C935'
+              'plugin/licenses/AppleCursor/PROVENANCE.md'='81A42436DA99B1D176680B0DA125010B4BF1533DA4FA18234F6C543F18F6339E'
+              'plugin/licenses/CsWinRT/CsWinRT-LICENSE.txt'='9906940F61B1F0B533FA7D99BAF55178B2808FBE113EA51DFBFAD8572CCD5F2B'
+              'plugin/licenses/CsWinRT/CsWinRT-NOTICE.txt'='5C73EC182C994ADC9D90CC576C3188A7F55DF4C129A7DFB923E1CE4D91ED154D'
+              'plugin/licenses/Hlsl/LICENSE.txt'='9591EBED9D2F04E2139CC4F1D3F2A6D1A681C18BE13862B3672FB1940474679F'
+              'plugin/licenses/Hlsl/THIRD_PARTY_NOTICES.md'='55BD24196120AAFC559A9A09254A4B451435BB7279510B1F4DB6D21A001F26A9'
+            }
+            $archive=[IO.Compression.ZipFile]::OpenRead($candidate)
+            try {
+              foreach ($p in $expected.Keys) {
+                $entry=$archive.GetEntry($p)
+                if (!$entry) { throw "Missing release payload: $p" }
+                $stream=$entry.Open()
+                $sha=[Security.Cryptography.SHA256]::Create()
+                try { $actual=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') } finally { $sha.Dispose(); $stream.Dispose() }
+                if ($actual -ne $expected[$p]) { throw "Release payload mismatch: $p" }
+              }
+            } finally { $archive.Dispose() }
+            Write-Host "PASS: all $($expected.Count) pinned runtime, manifest and package metadata entries match the audited release package."
             $stateDir=Join-Path $env:LOCALAPPDATA 'TubaWinUi3/Plugins'
             if (Test-Path $stateDir) { throw 'Expected clean plugin state on ephemeral runner' }
             New-Item -ItemType Directory $stateDir -Force | Out-Null
@@ -265,6 +295,123 @@ jobs:
             Start-Sleep -Seconds 2
             Save-Ui $label
             if ($guest.HasExited) { throw 'Host exited during candidate navigation' }
+            $label='candidate-home'
+            Act (By-Id 'MacSkin.Navigation:all')
+            Save-Ui $label
+            $label='candidate-restart'
+            function Stop-Guest {
+              if (!$guest.HasExited) {
+                [void]$guest.CloseMainWindow()
+                if (!$guest.WaitForExit(12000)) { throw 'Host did not exit normally' }
+              }
+              if ($guest.ExitCode -ne 0) { throw "Host exited with code $($guest.ExitCode)" }
+            }
+            function Find-Main($proc) {
+              for ($i=0; $i -lt 75; $i++) {
+                $proc.Refresh()
+                if ($proc.HasExited) { throw "Host exited while starting: $($proc.ExitCode)" }
+                if ($proc.MainWindowHandle -ne 0) {
+                  $el=[Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+                  if ($el -and $el.Current.ProcessId -eq $proc.Id -and !$el.Current.IsOffscreen) { return $el }
+                }
+                Start-Sleep -Seconds 1
+              }
+              throw 'No visible host window after restart'
+            }
+            Stop-Guest
+            $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+            $window=Find-Main $guest
+            [void](By-Id 'MacSkin.Navigation:appearance' 60)
+            Save-Ui $label
+            Write-Host 'PASS: candidate remained active after a normal restart.'
+          
+            $label='installed-gallery'
+            $state=Join-Path $env:LOCALAPPDATA 'TubaWinUi3/Plugins/installed.json'
+            function Plugin-State {
+              $registry=(Get-Content -LiteralPath $state -Raw | ConvertFrom-Json)
+              @($registry | Where-Object Id -eq 'Tubatools.MacSkin') | Select-Object -First 1
+            }
+            function Wait-PluginState([string]$mode) {
+              for ($i=0;$i -lt 25;$i++) {
+                try {
+                  $p=Plugin-State
+                  if ($mode -eq 'removed' -and !$p) { return }
+                  if ($p -and $p.Version -eq '2.1.2' -and (($mode -eq 'enabled') -eq $p.Enabled)) { return }
+                } catch {}
+                Start-Sleep -Seconds 1
+              }
+              throw "Plugin registry did not reach state $mode"
+            }
+            function Open-Installed {
+              $nav=Find-Ui $window { param($x) $x.Current.AutomationId -in @('MacSkin.Navigation:plugins','CommunityNavItem') -and $x.Current.IsEnabled } 25
+              if (!$nav) { throw 'Plugin navigation unavailable' }
+              Act $nav
+              Act (By-Id 'PluginsInstalledTab' 45)
+              [void](By-Id 'PluginsInstalledList' 25)
+            }
+            function Gallery-Button([string]$pattern) {
+              $b=Find-Ui $window {param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $x.Current.IsEnabled -and $x.Current.Name -match $pattern } 25
+              if (!$b) { throw "Installed plugin action not found: $pattern" }
+              return $b
+            }
+            Open-Installed
+            Wait-PluginState 'enabled'
+            Save-Ui $label
+            $label='disabled'
+            Act (Gallery-Button '^(Disable|Turn off|\u505c\u7528|\u7981\u7528)
+          } finally {
+            try {
+              Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$started; Level=2} -ErrorAction SilentlyContinue |
+                Where-Object Message -match 'TubaWinUi3' | Select-Object TimeCreated,Id,ProviderName,Message |
+                Out-File -Encoding UTF8 -LiteralPath (Join-Path $out 'windows-app-errors.txt')
+            } catch {}
+            if (!$guest.HasExited) { [void]$guest.CloseMainWindow(); if (!$guest.WaitForExit(8000)) { Stop-Process -Id $guest.Id -ErrorAction SilentlyContinue } }
+          }
+      - name: Save runtime snapshots only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macskin-candidate-${{ matrix.version }}
+          path: ${{ runner.temp }}/macskin-candidate-evidence
+          retention-days: 3
+          if-no-files-found: warn
+)
+            Wait-PluginState 'disabled'
+            Stop-Guest
+            $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+            $window=Find-Main $guest
+            [void](By-Id 'CommunityNavItem' 60)
+            if (Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Navigation:appearance'} 5) { throw 'Skin still active after disabling and restarting' }
+            Save-Ui $label
+            Write-Host 'PASS: disabling in the installed plugin gallery returns the stock shell after restart.'
+          
+            $label='enabled-again'
+            Open-Installed
+            Act (Gallery-Button '^(Enable|Turn on|\u542f\u7528)
+          } finally {
+            try {
+              Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$started; Level=2} -ErrorAction SilentlyContinue |
+                Where-Object Message -match 'TubaWinUi3' | Select-Object TimeCreated,Id,ProviderName,Message |
+                Out-File -Encoding UTF8 -LiteralPath (Join-Path $out 'windows-app-errors.txt')
+            } catch {}
+            if (!$guest.HasExited) { [void]$guest.CloseMainWindow(); if (!$guest.WaitForExit(8000)) { Stop-Process -Id $guest.Id -ErrorAction SilentlyContinue } }
+          }
+      - name: Save runtime snapshots only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macskin-candidate-${{ matrix.version }}
+          path: ${{ runner.temp }}/macskin-candidate-evidence
+          retention-days: 3
+          if-no-files-found: warn
+)
+            Wait-PluginState 'enabled'
+            Stop-Guest
+            $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+            $window=Find-Main $guest
+            [void](By-Id 'MacSkin.Navigation:appearance' 60)
+            Save-Ui $label
+            Write-Host 'PASS: re-enabling in the gallery restores MacSkin after restart.'
           } finally { Save-Ui ($label + '-final') }
           } finally {
             try {
