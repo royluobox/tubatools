@@ -378,6 +378,69 @@ jobs:
             [void](By-Id 'MacSkin.Navigation:appearance' 60)
             Save-Ui $label
             Write-Host 'PASS: re-enabling in the gallery restores MacSkin after restart.'
+            $label='tab-switcher'
+            $navIssue=$null
+            try {
+              Act (By-Id 'MacSkin.Navigation:all')
+              Act (By-Id 'MacSkin.TabSwitcher')
+              Act (By-Id 'MacSkin.Tab.New')
+              [void](By-Id 'MacSkin.Navigation:hardware' 25)
+              Act (By-Id 'MacSkin.Navigation:hardware')
+              Act (By-Id 'MacSkin.TabSwitcher')
+              [void](By-Id 'MacSkin.Tab.Select:0')
+              [void](By-Id 'MacSkin.Tab.Select:1')
+              Save-Ui $label
+              Act (By-Id 'MacSkin.Tab.Select:0')
+              if ($guest.HasExited) { throw 'Host exited switching tabs' }
+              Write-Host 'PASS: two tabs can be opened and switched after navigation.'
+            } catch {
+              $navIssue=$_.Exception.Message
+              Save-Ui ($label + '-failure')
+            }
+          
+            $label='uninstall-menu'
+            Open-Installed
+            $installed=By-Id 'PluginsInstalledList'
+            $menuButton=Find-Ui $installed {param($x)
+              $x.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $x.Current.IsEnabled -and
+                [string]::IsNullOrWhiteSpace($x.Current.Name)
+            } 15
+            Save-Ui $label
+            if (!$menuButton) { throw 'Could not locate the installed card ellipsis within its list' }
+            Act $menuButton
+            $rootUi=[Windows.Automation.AutomationElement]::RootElement
+            $uninstall=Find-Ui $rootUi {param($x)
+              $x.Current.ProcessId -eq $guest.Id -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::MenuItem -and
+                $x.Current.IsEnabled -and $x.Current.Name -match '^(Uninstall|\u5378\u8f7d)$'
+            } 12
+            if (!$uninstall) { throw 'Uninstall option was not available in the installed card menu' }
+            Act $uninstall
+            Wait-PluginState 'removed'
+            Stop-Guest
+            $label='uninstalled-stock'
+            $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+            $window=Find-Main $guest
+            [void](By-Id 'CommunityNavItem' 60)
+            if (Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Navigation:appearance'} 5) { throw 'Skin still active after uninstall and restart' }
+            Save-Ui $label
+            Write-Host 'PASS: native Uninstall removes the candidate and restart returns to the stock shell.'
+          
+            $label='rollback'
+            Stop-Guest
+            $staged=Join-Path $env:RUNNER_TEMP 'macskin-source-qa'
+            $old=Join-Path $staged 'baseline.nupkg'
+            if ((Get-FileHash $old).Hash -ne '9110D6081F7445B2EDF14F6AE6D19E15034CE08D6B450F04579773B9FD85A58B') { throw 'Rollback package hash mismatch' }
+            $oldSrc=Join-Path $staged 'baseline-source'
+            Expand-Archive (Join-Path $staged 'SOURCES.zip') $oldSrc
+            & python (Join-Path $oldSrc 'tools/install_plugin.py') --package $old
+            if ($LASTEXITCODE -ne 0 -or (Plugin-State).Version -ne '2.1.1') { throw 'Could not stage signed public rollback version' }
+            $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+            $window=Find-Main $guest
+            [void](By-Id 'MacSkin.Navigation:appearance' 60)
+            if (Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Navigation:computer'} 5) { throw 'Rollback unexpectedly retained the candidate-only widget route' }
+            Save-Ui $label
+            Write-Host 'PASS: signed public 2.1.1 is active after candidate uninstall and rollback.'
+            if ($navIssue) { throw "Tab smoke not confirmed: $navIssue" }
           } finally { Save-Ui ($label + '-final') }
           } finally {
             try {
