@@ -201,7 +201,7 @@ jobs:
               $before=@(BoardIds)
               # A first-run CE board creates its stock cards in memory and writes on the first mutation.
               if ($before.Count -eq 0) {
-                if ((Snapshot) -notmatch 'Hardware') { throw 'Could not establish the clean stock board' }
+                if (-not (@(Snapshot) -match 'Hardware \u00b7 Widget options')) { throw 'Could not establish the clean stock board' }
                 $before=@('Model','Cpu','Gpu','Memory','Disk','Session','Quick','Recent','Frequent','Folder','Locks','Network','Temperature')
               }
               $beforeOptions=@(TileOptions)
