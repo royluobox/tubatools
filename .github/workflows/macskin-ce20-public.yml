@@ -188,7 +188,7 @@ jobs:
                 if (!(Test-Path $settings)) { return }
                 try {
                   $raw=(Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json).'Computer.Widgets'
-                  if ($raw) { @($raw | ConvertFrom-Json) | ForEach-Object { if ($_.Id) { [string]$_.Id } } }
+                  if ($raw) { $parsed=ConvertFrom-Json -InputObject $raw; foreach ($entry in $parsed) { if ($entry.Id) { [string]$entry.Id } } }
                 } catch {}
               }
               function TileOptions {
@@ -211,7 +211,7 @@ jobs:
                 }) | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $out $filename)
               }
               Save-Menu 'add-menu.txt'
-              $choice=Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::MenuItem -and $x.Current.IsEnabled -and $x.Current.Name } 12
+              $choice=Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::MenuItem -and $x.Current.IsEnabled -and $x.Current.Name -eq 'Local time' } 12
               if (!$choice) { throw 'Widget menu opened but no enabled built-in choice was located' }
               $chosen=$choice.Current.Name
               Write-Host "Invoking widget menu item: $chosen"
@@ -223,18 +223,16 @@ jobs:
               $new=@($after | Where-Object { $_ -notin $before })
               if ($new.Count -ne 1 -or @($before | Where-Object { $_ -notin $after }).Count -ne 0) { throw "Expected one persisted card addition: before=$($before.Count) after=$($after.Count) new=$($new.Count)" }
               Write-Host "PASS: CE 2.0 persisted one new card: $($new[0])"
+              $scroll=By-Id 'Scroller' 12
+              $scrollPattern=$null
+              if ($scroll.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern,[ref]$scrollPattern) -and $scrollPattern.Current.VerticallyScrollable) {
+                $scrollPattern.SetScrollPercent(-1,100)
+                Start-Sleep -Seconds 1
+              }
               $options=Find-Ui $window {param($x)
                 $x.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
-                $x.Current.Name -match ' \u00b7 ' -and
-                $x.Current.Name.StartsWith($chosen,[StringComparison]::OrdinalIgnoreCase)
-              } 10
-              if (!$options) {
-                $newOptions=@(TileOptions | Where-Object { $_ -notin $beforeOptions })
-                if ($newOptions.Count -eq 1) {
-                  $newName=$newOptions[0]
-                  $options=Find-Ui $window {param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $x.Current.Name -eq $newName} 8
-                }
-              }
+                $x.Current.Name -eq ($chosen + " " + [char]0x00B7 + " Widget options")
+              } 15
               if (!$options) { throw 'New card persisted but its options control was not located' }
               Act $options
               Start-Sleep -Seconds 1
