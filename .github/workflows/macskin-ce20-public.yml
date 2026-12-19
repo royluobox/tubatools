@@ -83,7 +83,7 @@ jobs:
               return $null
             }
             function By-Id([string]$id,[int]$seconds=15) {
-              $e=Find-Ui $window { param($x) $x.Current.AutomationId -eq $id } $seconds
+              $e=Find-Ui $window { param($x) $x.Current.AutomationId -eq $id -and $x.Current.IsEnabled } $seconds
               if (!$e) { throw "Visible control not found: $id" }
               return $e
             }
@@ -105,7 +105,7 @@ jobs:
               $label='gallery'
               Act (By-Id 'CommunityNavItem')
               $search=By-Id 'PluginsSearchBox' 30
-              $edit=Find-Ui $search { param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::Edit }
+              $edit=Find-Ui $search { param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::Edit -and $x.Current.IsEnabled } 30
               if (!$edit) { throw 'Gallery query control has no visible Edit element' }
               $value=$null
               if (!$edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value)) { throw 'Gallery query has no ValuePattern' }
