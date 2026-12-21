@@ -101,6 +101,7 @@ jobs:
             '[]'|Set-Content -Encoding ascii (Join-Path $stateDir 'installed.json')
             # Keep both shots in identical no-banner conditions on the ephemeral profile.
             '2.0.0' | Set-Content -Encoding ascii (Join-Path (Split-Path -Parent $stateDir) 'skipped_version.txt')
+            '{"SetupCompleted":"true","Theme":"light"}' | Set-Content -Encoding ascii (Join-Path (Split-Path -Parent $stateDir) 'settings.json')
             $candidateXml=[IO.File]::ReadAllText($project)
             try {
               [IO.File]::WriteAllText($project,$candidateXml.Replace('<Version>2.1.4</Version>','<Version>2.1.3</Version>'),$u)
@@ -206,6 +207,88 @@ jobs:
               Start-Sleep -Seconds 3
               $script:window=[Windows.Automation.AutomationElement]::FromHandle($hwnd)
               if ([HomeCapture]::GetForegroundWindow() -ne $hwnd) { throw "Foreground is not the isolated test window" }
+              $modal=Find-Ui $window {param($x) $x.Current.Name -match '^\u8df3\u8fc7\u8bbe\u7f6e$|^Skip setup
+              $first=Find-Ui $window {param($x) $x.Current.AutomationId -like 'MacSkin.Home.Card:*' -and $x.Current.IsEnabled} 25
+              if(!$first){throw 'No homepage card available'}
+              $win=$window.Current.BoundingRectangle
+              if([Math]::Abs($win.Width-$width) -gt 12 -or [Math]::Abs($win.Height-$height) -gt 12){throw "Host window size did not match target: $win"}
+              Write-Host "Capture bounds x=$($win.X) y=$($win.Y) w=$($win.Width) h=$($win.Height)"
+              $bitmap=[Drawing.Bitmap]::new([int]$win.Width,[int]$win.Height,[Drawing.Imaging.PixelFormat]::Format32bppArgb)
+              $graphics=[Drawing.Graphics]::FromImage($bitmap)
+              try {
+                 $graphics.CopyFromScreen([int]$win.X,[int]$win.Y,0,0,$bitmap.Size)
+                 $bitmap.Save((Join-Path $out ("$phase-$width.png")),[Drawing.Imaging.ImageFormat]::Png)
+              } finally { $graphics.Dispose();$bitmap.Dispose() }
+              $card=$first.Current.BoundingRectangle
+              $toolbarBottom=$btn.Current.BoundingRectangle.Bottom-$win.Y
+              $title=Find-Ui $window {param($x) ($x.Current.AutomationId -eq 'MacSkin.Home.Title' -or $x.Current.Name -match '^\u56fe\u5427\u5de5\u5177\u7bb1$') -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::Text} 4
+              $greet=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Home.Greeting'} 4
+              $titleY=if($title){$title.Current.BoundingRectangle.Top-$win.Y}else{$null}
+              $greetY=if($greet){$greet.Current.BoundingRectangle.Top-$win.Y}else{$null}
+              $result=[pscustomobject]@{Phase=$phase;Width=$win.Width;Height=$win.Height;Dpi=[HomeCapture]::GetDpiForWindow($hwnd);CardId=$first.Current.AutomationId;CardY=$card.Top-$win.Y;ToolbarBottom=$toolbarBottom;TitleY=$titleY;GreetingY=$greetY}
+              $json=$result|ConvertTo-Json -Compress
+              $json|Set-Content -Encoding UTF8 -LiteralPath (Join-Path $out "$phase-$width.json")
+              Write-Host $json
+              if ($phase -eq 'after' -and ($null -eq $titleY -or $null -eq $greetY -or $greetY-$toolbarBottom -lt 12 -or $titleY -lt $greetY)) {throw 'Greeting/title clearance not verified'}
+              return $result
+            }
+            $label='baseline-home'
+            try {
+              [void](By-Id 'MacSkin.Navigation:appearance' 55)
+              Act (By-Id 'MacSkin.Navigation:all' 15)
+              $before=@{}
+              foreach($size in @(@(820,610),@(960,640))) {$before[$size[0]]=Snapshot-Home 'before' $size[0] $size[1]}
+              [void]$guest.CloseMainWindow()
+              if(!$guest.WaitForExit(15000)){throw 'Baseline did not close cleanly'}
+              $qa=Join-Path $env:RUNNER_TEMP 'macskin-source-qa'
+              $src=Join-Path $qa 'release'
+              & python (Join-Path $src 'tools/install_plugin.py') --package (Join-Path $qa 'built/Tubatools.MacSkin.2.1.4.nupkg')
+              if($LASTEXITCODE -ne 0){throw '2.1.4 staging failed'}
+              $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+              $window=$null
+              for($j=0;$j -lt 60;$j++){
+                $guest.Refresh()
+                if($guest.HasExited){throw '2.1.4 test window exited'}
+                if($guest.MainWindowHandle -ne 0){
+                  try{$e=[Windows.Automation.AutomationElement]::FromHandle($guest.MainWindowHandle);if($e -and !$e.Current.IsOffscreen){$window=$e;break}}catch{}
+                }
+                Start-Sleep -Seconds 1
+              }
+              if(!$window){throw '2.1.4 window missing'}
+              [void](By-Id 'MacSkin.Navigation:appearance' 55)
+              Act (By-Id 'MacSkin.Navigation:all' 15)
+              $label='candidate-home'
+              foreach($size in @(@(820,610),@(960,640))) {
+                $measure=Snapshot-Home 'after' $size[0] $size[1]
+                $prior=$before[$size[0]]
+                if($measure.CardId -ne $prior.CardId -or [Math]::Abs($measure.CardY-$prior.CardY) -gt 3 -or $measure.Dpi -ne $prior.Dpi){throw "Card Y or DPI mismatch at $($size[0])"}
+              }
+              Act (By-Id 'MacSkin.Navigation:hardware' 20)
+              $crashes=@(Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$started;Id=1000,1001,1026} -ErrorAction SilentlyContinue |
+                Where-Object { $_.Message -match '(?i)TubaWinUi3\.exe|MacSkin\.dll' })
+              if($crashes.Count){throw 'Matching host crash in Application log'}
+              Write-Host 'PASS: two actual window widths; unchanged card rows; greeting/title clear of toolbar; host navigation still works.'
+            } finally { Save-Ui ($label + '-final') }
+          } finally {
+            try {
+              Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$started; Level=2} -ErrorAction SilentlyContinue |
+                Where-Object Message -match 'TubaWinUi3' | Select-Object TimeCreated,Id,ProviderName,Message |
+                Out-File -Encoding UTF8 -LiteralPath (Join-Path $out 'windows-app-errors.txt')
+            } catch {}
+            if (!$guest.HasExited) { [void]$guest.CloseMainWindow(); if (!$guest.WaitForExit(8000)) { Stop-Process -Id $guest.Id -ErrorAction SilentlyContinue } }
+          }
+      - name: Save runtime snapshots only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macskin-home-comparison-${{ matrix.version }}
+          path: ${{ runner.temp }}/macskin-candidate-evidence
+          retention-days: 3
+          if-no-files-found: warn
+
+
+} 1
+              if($modal){Act $modal;Start-Sleep -Seconds 2; $script:window=[Windows.Automation.AutomationElement]::FromHandle($hwnd)}
               $btn=By-Id 'MacSkin.Home.Edit' 22
               $first=Find-Ui $window {param($x) $x.Current.AutomationId -like 'MacSkin.Home.Card:*' -and $x.Current.IsEnabled} 25
               if(!$first){throw 'No homepage card available'}
