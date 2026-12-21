@@ -209,7 +209,8 @@ jobs:
               if(!$first){throw 'No homepage card available'}
               $win=$window.Current.BoundingRectangle
               if([Math]::Abs($win.Width-$width) -gt 12 -or [Math]::Abs($win.Height-$height) -gt 12){throw "Host window size did not match target: $win"}
-              $bitmap=New-Object Drawing.Bitmap ([Math]::Round($win.Width)),([Math]::Round($win.Height))
+              Write-Host "Capture bounds x=$($win.X) y=$($win.Y) w=$($win.Width) h=$($win.Height)"
+              $bitmap=[Drawing.Bitmap]::new([int]$win.Width,[int]$win.Height,[Drawing.Imaging.PixelFormat]::Format32bppArgb)
               $graphics=[Drawing.Graphics]::FromImage($bitmap)
               try {
                  $graphics.CopyFromScreen([int]$win.X,[int]$win.Y,0,0,$bitmap.Size)
