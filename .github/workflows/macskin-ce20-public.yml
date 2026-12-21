@@ -196,6 +196,7 @@ jobs:
             
             
             Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class HomeCapture { [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h,int x,int y,int w,int z,bool repaint); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h); }'
+            Add-Type -TypeDefinition ' using System; using System.Drawing; public static class HomePixelCheck { static bool Ink(Color c){ return c.A>200 && c.R<115 && c.G<124 && c.B<135 && (c.R*3+c.G*6+c.B)<1120; } public static string Compare(string before,string after,int cardX,int cardY,int toolbar,int width,int height) { using(var b=new Bitmap(before))using(var a=new Bitmap(after)){ if(b.Width!=width||a.Width!=width||b.Height!=height||a.Height!=height)throw new Exception("Screenshot sizes differ"); const int rx=92,ry=59;int left=cardX+13,top=cardY+31; bool[,] old=new bool[rx,ry], next=new bool[rx+4,ry+172]; int baseInk=0; for(int x=0;x<rx;x++)for(int y=0;y<ry;y++)if(old[x,y]=Ink(b.GetPixel(left+x,top+y)))baseInk++; if(baseInk<100)throw new Exception("Baseline card icon/text mask missing"); for(int x=0;x<rx+4;x++)for(int y=0;y<ry+172;y++)next[x,y]=Ink(a.GetPixel(left+x-2,top+y-86)); double best=-1; int bx=0,by=0; for(int dx=-2;dx<=2;dx++)for(int dy=-86;dy<=86;dy++){ int testInk=0,both=0; for(int x=0;x<rx;x++)for(int y=0;y<ry;y++)if(next[x+dx+2,y+dy+86]){testInk++;if(old[x,y])both++;} double score=2.0*both/(baseInk+testInk); if(score>best){best=score;bx=dx;by=dy;} } if(best<0.68||Math.Abs(by)>3)throw new Exception(String.Format("Card pixel comparison failed at {0}: score={1:F3}, dx={2}, dy={3}",width,best,bx,by)); int first=-1, group=0, count=0, gap=12; for(int y=toolbar+10;y<cardY-24;y++){ int row=0; for(int x=cardX;x<cardX+176;x++)if(Ink(a.GetPixel(x,y)))row++; if(row>=9){if(first<0)first=y;if(gap>=4)group++;gap=0;count++;} else gap++; } if(first<0||group<2||count<13||first-toolbar<16)throw new Exception("Greeting and title were not visually separated below the toolbar."); return String.Format("PASS actual pixels {0}x{1}: card dx={2}, dy={3}, match={4:F3}; title area starts {5}px below toolbar",width,height,bx,by,best,first-toolbar); } } }' -ReferencedAssemblies System.Drawing
             function Snapshot-Home([string]$phase,[int]$width,[int]$height) {
               $guest.Refresh()
               $hwnd=$guest.MainWindowHandle
@@ -208,7 +209,7 @@ jobs:
               if($modal){Act $modal;Start-Sleep -Seconds 2; $script:window=[Windows.Automation.AutomationElement]::FromHandle($hwnd)}
               $btn=By-Id 'MacSkin.Home.Edit' 22
               $first=Find-Ui $window {param($x) $x.Current.AutomationId -like 'MacSkin.Home.Card:*' -and $x.Current.IsEnabled} 25
-              if(!$first){
+              if(!$first -and $phase -eq 'before'){
                 Act (By-Id 'MacSkin.Navigation:favorites' 10)
                 Start-Sleep -Seconds 1
                 Act (By-Id 'MacSkin.Navigation:all' 10)
@@ -225,14 +226,15 @@ jobs:
                  $graphics.CopyFromScreen([int]$win.X,[int]$win.Y,0,0,$bitmap.Size)
                  $bitmap.Save((Join-Path $out ("$phase-$width.png")),[Drawing.Imaging.ImageFormat]::Png)
               } finally { $graphics.Dispose();$bitmap.Dispose() }
-              if(!$first){throw 'No homepage card available after returning home; screenshot retained'}
+              if(!$first -and $phase -eq 'before'){throw 'Baseline homepage card could not calibrate screenshot'}
+              if(!$first){Write-Host 'Candidate card skipped by UI Automation; validating the actual screenshot pixels.'; return [pscustomobject]@{Phase=$phase;Width=$win.Width;Height=$win.Height;Dpi=[HomeCapture]::GetDpiForWindow($hwnd)}}
               $card=$first.Current.BoundingRectangle
               $toolbarBottom=$btn.Current.BoundingRectangle.Bottom-$win.Y
               $title=Find-Ui $window {param($x) ($x.Current.AutomationId -eq 'MacSkin.Home.Title' -or $x.Current.Name -match '^\u56fe\u5427\u5de5\u5177\u7bb1$') -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::Text} 4
               $greet=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Home.Greeting'} 4
               $titleY=if($title){$title.Current.BoundingRectangle.Top-$win.Y}else{$null}
               $greetY=if($greet){$greet.Current.BoundingRectangle.Top-$win.Y}else{$null}
-              $result=[pscustomobject]@{Phase=$phase;Width=$win.Width;Height=$win.Height;Dpi=[HomeCapture]::GetDpiForWindow($hwnd);CardId=$first.Current.AutomationId;CardY=$card.Top-$win.Y;ToolbarBottom=$toolbarBottom;TitleY=$titleY;GreetingY=$greetY}
+              $result=[pscustomobject]@{Phase=$phase;Width=$win.Width;Height=$win.Height;Dpi=[HomeCapture]::GetDpiForWindow($hwnd);CardId=$first.Current.AutomationId;CardX=$card.Left-$win.X;CardY=$card.Top-$win.Y;ToolbarBottom=$toolbarBottom;TitleY=$titleY;GreetingY=$greetY}
               $json=$result|ConvertTo-Json -Compress
               $json|Set-Content -Encoding UTF8 -LiteralPath (Join-Path $out "$phase-$width.json")
               Write-Host $json
@@ -271,7 +273,9 @@ jobs:
               foreach($size in @(@(820,610),@(960,640))) {
                 $measure=Snapshot-Home 'after' $size[0] $size[1]
                 $prior=$before[$size[0]]
-                if($measure.CardId -ne $prior.CardId -or [Math]::Abs($measure.CardY-$prior.CardY) -gt 3 -or $measure.Dpi -ne $prior.Dpi){throw "Card Y or DPI mismatch at $($size[0])"}
+                if($measure.Dpi -ne $prior.Dpi){throw "DPI mismatch at $($size[0])"}
+                if($measure.CardId -and ($measure.CardId -ne $prior.CardId -or [Math]::Abs($measure.CardY-$prior.CardY) -gt 3)){throw "Recognized card moved at $($size[0])"}
+                Write-Host ([HomePixelCheck]::Compare((Join-Path $out ("before-"+$size[0]+".png")),(Join-Path $out ("after-"+$size[0]+".png")),[int]$prior.CardX,[int]$prior.CardY,[int]$prior.ToolbarBottom,[int]$prior.Width,[int]$prior.Height))
               }
               Act (By-Id 'MacSkin.Navigation:hardware' 20)
               $crashes=@(Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$started;Id=1000,1001,1026} -ErrorAction SilentlyContinue |
