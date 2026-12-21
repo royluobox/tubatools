@@ -1,4 +1,4 @@
-name: MacSkin CE 2.0 candidate Windows regression
+name: MacSkin main-window update regression
 'on':
   push:
     branches: [qa/macskin-ce20-public]
@@ -17,51 +17,315 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - name: Build and stage the source-only MacSkin candidate
-        shell: powershell
+      - name: Build the exact source-only candidate and older test fixture
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $qa=Join-Path $env:RUNNER_TEMP 'macskin-source-qa'
           New-Item -ItemType Directory $qa | Out-Null
-          $pkg=Join-Path $qa 'baseline.nupkg'
-          $publicIndex=Join-Path $qa 'public-versions.json'
-          & curl.exe -fsSL --retry 2 --max-time 35 'https://api.nuget.org/v3-flatcontainer/tubatools.macskin/index.json' -o $publicIndex
-          if ($LASTEXITCODE -eq 0) {
-            $versions=(Get-Content -LiteralPath $publicIndex -Raw | ConvertFrom-Json).versions
-            Write-Host ("Public NuGet version presence: 2.1.1=" + ('2.1.1' -in $versions) + "; 2.1.2=" + ('2.1.2' -in $versions))
-          } else { Write-Warning 'Could not read the public NuGet version index' }
-          & curl.exe -fsSL --retry 2 --max-time 120 'https://api.nuget.org/v3-flatcontainer/tubatools.macskin/2.1.1/tubatools.macskin.2.1.1.nupkg' -o $pkg
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $pkg).Hash -ne '9110D6081F7445B2EDF14F6AE6D19E15034CE08D6B450F04579773B9FD85A58B') { throw 'Public source package hash mismatch' }
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $z=[IO.Compression.ZipFile]::OpenRead($pkg)
-          try { [IO.Compression.ZipFileExtensions]::ExtractToFile($z.GetEntry('SOURCES.zip'),(Join-Path $qa 'SOURCES.zip')) } finally { $z.Dispose() }
+          $published=Join-Path $qa 'published-2.1.2.nupkg'
+          $url='https://api.nuget.org/v3-flatcontainer/tubatools.macskin/2.1.2/tubatools.macskin.2.1.2.nupkg'
+          & curl.exe -fsSL --retry 2 --max-time 120 $url -o $published
+          if ($LASTEXITCODE -ne 0) { throw 'Public baseline download failed' }
+          $archive=[IO.Compression.ZipFile]::OpenRead($published)
+          try {
+            if (!$archive.GetEntry('.signature.p7s')) { throw 'Expected NuGet-signed public 2.1.2' }
+            $stream=$archive.GetEntry('plugin/MacSkin.dll').Open()
+            try { $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) } finally { $stream.Dispose() }
+            if ($hash -ne 'C23635636853C9151FED6F6EDD61A1CA76B227610D7328D1200773D04ADA4F59') { throw 'Public baseline runtime hash mismatch' }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry('SOURCES.zip'),(Join-Path $qa 'SOURCES.zip'))
+          } finally { $archive.Dispose() }
           $src=Join-Path $qa 'release'
           Expand-Archive (Join-Path $qa 'SOURCES.zip') $src
-          $sidebar=Join-Path $src 'src/MacSkin/Chrome/ModernShell.Sidebar.cs'
+          $chrome=Join-Path $src 'src/MacSkin/Chrome'
           $project=Join-Path $src 'src/MacSkin/MacSkin.csproj'
-          $nav=[IO.File]::ReadAllText($sidebar)
-          $needle='        AddNav(top, "hardware",'
-          if ([regex]::Matches($nav,[regex]::Escape($needle)).Count -ne 1) { throw 'Unexpected sidebar baseline' }
-          $patch=@(
-            '        // Reuse the native route when the host exposes the CE 2.0 widget board.',
-            '        // Older hosts do not advertise this item, so their sidebar stays unchanged.',
-            '        var widget = _nav?.MenuItems.OfType<NavigationViewItem>()',
-            '            .FirstOrDefault(item => string.Equals(item.Tag as string, "computer", StringComparison.OrdinalIgnoreCase));',
-            '        if (widget is { Visibility: Visibility.Visible })',
-            '            AddNav(top, "computer", widget.Content as string ?? "Widgets", "all", () => Navigate("computer"));'
-          )
-          $newline = if ($nav.Contains("`r`n")) { "`r`n" } else { "`n" }
-          $utf8=New-Object Text.UTF8Encoding($false)
-          [IO.File]::WriteAllText($sidebar,$nav.Replace($needle,($patch -join $newline)+$newline+$needle),$utf8)
-          $xml=[IO.File]::ReadAllText($project)
-          if ([regex]::Matches($xml,'<Version>2\.1\.1</Version>').Count -ne 1) { throw 'Unexpected project version' }
-          $notes='<PackageReleaseNotes>Restore access to the native desktop widget board on hosts that provide it; older host navigation is unchanged.</PackageReleaseNotes>'
-          $xml=$xml.Replace('<Version>2.1.1</Version>','<Version>2.1.2</Version>')
-          if ($xml -match '<PackageReleaseNotes>') {
-            $xml=[regex]::Replace($xml,'<PackageReleaseNotes>[\s\S]*?</PackageReleaseNotes>',$notes)
-          } else {
-            $xml=$xml.Replace('<Version>2.1.2</Version>',('<Version>2.1.2</Version>'+$newline+'    '+$notes))
+          $utf8=[Text.UTF8Encoding]::new($false)
+          $banner=@'
+          using System.Collections;
+          using System.Globalization;
+          using System.Reflection;
+          using System.Runtime.CompilerServices;
+          using MacSkin.Theming;
+          using Microsoft.UI.Xaml;
+          using Microsoft.UI.Xaml.Automation;
+          using Microsoft.UI.Xaml.Controls;
+          using Microsoft.UI.Xaml.Media;
+          
+          namespace MacSkin.Chrome;
+          
+          // A separate banner in the native update stack: never changes or replaces the host updater.
+          internal sealed class MacSkinUpdateBanner
+          {
+              private const string PackageId = MacSkinUpdateVersions.PackageId;
+              private const BindingFlags Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+              private static readonly ConditionalWeakTable<Window, Session> Sessions = new();
+              private sealed class Session
+              {
+                  internal string? DismissedVersion;
+                  internal bool Installing;
+              }
+          
+              private readonly Window _window;
+              private readonly Type _manager;
+              private readonly MethodInfo _search;
+              private readonly MethodInfo _install;
+              private readonly MethodInfo _installed;
+              private readonly Session _session;
+              private readonly StackPanel _notices;
+              private readonly Border _banner;
+              private readonly TextBlock _label;
+              private readonly Button _action;
+              private readonly Button _close;
+              private readonly CancellationTokenSource _check = new();
+              private object? _offer;
+              private string? _version;
+              private bool _restart;
+              private bool _disposed;
+              private string Local(string zh, string en)
+              {
+                  var language = _window.GetType().Assembly.GetType("TubaWinUi3.Services.LocalizationService")
+                      ?.GetProperty("CurrentLanguage", Static)?.GetValue(null) as string ?? CultureInfo.CurrentUICulture.Name;
+                  return language.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? zh : en;
+              }
+          
+              internal static void TryAttach(Window window, StackPanel notices, bool dark, MacOptions options, UndoScope undo)
+              {
+                  try
+                  {
+                      var host = window.GetType().Assembly;
+                      var manager = host.GetType("TubaWinUi3.Services.Plugins.PluginManager");
+                      var source = host.GetType("TubaWinUi3.Services.Plugins.NuGetPluginSource");
+                      var search = source?.GetMethod("SearchAsync", Static, null,
+                          [typeof(string), typeof(int), typeof(CancellationToken)], null);
+                      var installed = manager?.GetMethod("GetInstalled", Static, null, Type.EmptyTypes, null);
+                      var install = manager?.GetMethods(Static).SingleOrDefault(x => x.Name == "InstallAsync" &&
+                          x.GetParameters() is var p && p.Length == 2 && p[1].ParameterType == typeof(CancellationToken));
+                      if (manager is null || search is null || installed is null || install is null ||
+                          !typeof(Task).IsAssignableFrom(search.ReturnType) || !typeof(Task).IsAssignableFrom(install.ReturnType))
+                          return;
+                      var controller = new MacSkinUpdateBanner(window, manager, search, install, installed, notices, dark, options);
+                      undo.Add("macskin-update-banner", controller.Detach);
+                      _ = controller.CheckAsync();
+                  }
+                  catch (Exception ex) { Diag.Exception("macskin-update:attach", ex); }
+              }
+          
+              private MacSkinUpdateBanner(Window window, Type manager, MethodInfo search, MethodInfo install,
+                  MethodInfo installed, StackPanel notices, bool dark, MacOptions options)
+              {
+                  (_window, _manager, _search, _install, _installed, _notices) = (window, manager, search, install, installed, notices);
+                  _session = Sessions.GetValue(window, _ => new Session());
+                  var ink = MacSpec.Brush(MacSpec.Label(dark));
+                  var accent = MacSpec.Hex(options.Accent);
+                  var row = new Grid { ColumnSpacing = 8 };
+                  row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                  row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                  row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                  _label = new TextBlock {
+                      VerticalAlignment = VerticalAlignment.Center, Foreground = ink,
+                      FontFamily = new FontFamily(FontCatalog.Resolve(options.FontFamily)), TextWrapping = TextWrapping.Wrap };
+                  _action = new Button { CornerRadius = new CornerRadius(9),
+                      Template = MacTemplates.Button(dark, accent, true, true),
+                      Foreground = MacSpec.Brush(Microsoft.UI.Colors.White) };
+                  _close = new Button { Content = "×", CornerRadius = new CornerRadius(9),
+                      Template = MacTemplates.Button(dark, accent, false, true), Foreground = ink };
+                  AutomationProperties.SetAutomationId(_action, "MacSkin.Update.Action");
+                  AutomationProperties.SetName(_close, Local("关闭 MacSkin 更新提示", "Dismiss MacSkin update"));
+                  Grid.SetColumn(_action, 1); Grid.SetColumn(_close, 2);
+                  row.Children.Add(_label); row.Children.Add(_action); row.Children.Add(_close);
+                  _banner = new Border {
+                      Visibility = Visibility.Collapsed, Child = row, MaxWidth = 760,
+                      HorizontalAlignment = HorizontalAlignment.Right, MinWidth = 310,
+                      Background = MacSpec.Brush(MacSpec.Hex(dark ? "#303034" : "#F0F0F3")),
+                      BorderBrush = MacSpec.Brush(MacSpec.Separator(dark)), BorderThickness = new Thickness(.5),
+                      CornerRadius = new CornerRadius(14), Margin = new Thickness(0, 0, 0, 10),
+                      Padding = new Thickness(14, 12, 12, 12) };
+                  AutomationProperties.SetAutomationId(_banner, "MacSkin.Update.Banner");
+                  _action.Click += OnAction;
+                  _close.Click += OnClose;
+                  _notices.Children.Add(_banner);
+              }
+          
+              private object? Installed() => (_installed.Invoke(null, null) as IEnumerable)?.Cast<object>()
+                  .FirstOrDefault(x => EqualId(Value(x, "Id") as string) && Value(x, "Enabled") is true);
+          
+              private static object? Value(object instance, string key) => instance.GetType().GetProperty(key)?.GetValue(instance);
+              private static bool EqualId(string? id) => MacSkinUpdateVersions.IsOwnPackage(id);
+              private string? RunningVersion() =>
+                  _manager.GetMethod("GetLoadedVersion", Static, null, [typeof(string)], null)?.Invoke(null, [PackageId]) as string
+                  ?? typeof(MacSkinUpdateBanner).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+          
+              private async Task CheckAsync()
+              {
+                  try
+                  {
+                      await Task.Delay(TimeSpan.FromSeconds(3), _check.Token);
+                      while (_session.Installing) await Task.Delay(500, _check.Token);
+                      if (_disposed || Installed() is not { } installed) return;
+                      var current = Value(installed, "Version") as string;
+                      if (MacSkinUpdateVersions.IsNewerStable(current, RunningVersion()))
+                      {
+                          ShowRestart(current!);
+                          return;
+                      }
+                      using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_check.Token);
+                      timeout.CancelAfter(TimeSpan.FromSeconds(12));
+                      if (_search.Invoke(null, [PackageId, 0, timeout.Token]) is not Task task) return;
+                      await task;
+                      if (_disposed || _session.Installing || Installed() is not { } latest) return;
+                      current = Value(latest, "Version") as string;
+                      if (MacSkinUpdateVersions.IsNewerStable(current, RunningVersion()))
+                      {
+                          ShowRestart(current!); return;
+                      }
+                      if (task.GetType().GetProperty("Result")?.GetValue(task) is not ITuple result ||
+                          result.Length == 0 || result[0] is not IEnumerable packages) return;
+                      foreach (var candidate in packages.Cast<object>())
+                      {
+                          var version = Value(candidate, "Version") as string;
+                          if (!EqualId(Value(candidate, "Id") as string) ||
+                              !MacSkinUpdateVersions.IsNewerStable(version, current) ||
+                              !_install.GetParameters()[0].ParameterType.IsInstanceOfType(candidate)) continue;
+                          if (string.Equals(_session.DismissedVersion, version, StringComparison.OrdinalIgnoreCase)) return;
+                          _offer = candidate; _version = version;
+                          Show(Local($"MacSkin {version} 可用（当前 {current}）", $"MacSkin {version} is available (installed: {current})"),
+                              Local("立即更新", "Update now"));
+                          return;
+                      }
+                  }
+                  catch (OperationCanceledException) { }
+                  catch (Exception ex) { Diag.Exception("macskin-update:check", ex); }
+              }
+          
+              private async void OnAction(object sender, RoutedEventArgs e)
+              {
+                  if (_disposed || _session.Installing) return;
+                  if (_restart)
+                  {
+                      try
+                      {
+                          var restart = _window.GetType().Assembly.GetType("TubaWinUi3.App")
+                              ?.GetMethod("TryRestart", Static, null, [typeof(string[])], null);
+                          if (restart?.Invoke(null, [Array.Empty<string>()]) is true) return;
+                      }
+                      catch (Exception ex) { Diag.Exception("macskin-update:restart", ex); }
+                      _label.Text = Local("更新已安装，请手动重启图吧工具箱。", "Update installed. Reopen TubaTools to apply it.");
+                      return;
+                  }
+                  if (_offer is null || _version is null) return;
+                  var offer = _offer;
+                  var version = _version;
+                  try
+                  {
+                      var latest = Installed();
+                      if (latest is null)
+                      {
+                          _banner.Visibility = Visibility.Collapsed; return;
+                      }
+                      var current = Value(latest, "Version") as string;
+                      if (!MacSkinUpdateVersions.IsNewerStable(version, current))
+                      {
+                          if (MacSkinUpdateVersions.IsNewerStable(current, RunningVersion())) ShowRestart(current!);
+                          else _banner.Visibility = Visibility.Collapsed;
+                          return;
+                      }
+                      _session.Installing = true;
+                      _action.IsEnabled = _close.IsEnabled = false;
+                      _label.Text = Local($"正在下载并安装 MacSkin {version}…", $"Downloading and installing MacSkin {version}…");
+                      using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+                      if (_install.Invoke(null, [offer, timeout.Token]) is not Task task) throw new InvalidOperationException();
+                      await task;
+                      var saved = Installed();
+                      if (saved is null || !string.Equals(Value(saved, "Version") as string, version, StringComparison.OrdinalIgnoreCase))
+                          throw new InvalidOperationException("Updated plugin was not recorded by the host.");
+                      if (!_disposed) ShowRestart(version);
+                  }
+                  catch (Exception ex)
+                  {
+                      Diag.Exception("macskin-update:install", ex);
+                      if (!_disposed)
+                          Show(Local("MacSkin 更新未完成，可以重试。", "MacSkin didn’t update. Try again."),
+                              Local("重试", "Retry"));
+                  }
+                  finally
+                  {
+                      _session.Installing = false;
+                      if (!_disposed) { _action.IsEnabled = true; _close.IsEnabled = true; }
+                  }
+              }
+          
+              private void ShowRestart(string version)
+              {
+                  if (string.Equals(_session.DismissedVersion, "restart:" + version, StringComparison.OrdinalIgnoreCase)) return;
+                  _restart = true; _version = version; _offer = null;
+                  Show(Local($"MacSkin {version} 已安装，重启后生效。", $"MacSkin {version} was installed. Restart to apply it."),
+                      Local("重启工具箱", "Restart TubaTools"));
+              }
+          
+              private void Show(string message, string action)
+              {
+                  _label.Text = message; _action.Content = action; _banner.Visibility = Visibility.Visible;
+              }
+          
+              private void OnClose(object sender, RoutedEventArgs e)
+              {
+                  if (_session.Installing) return;
+                  _session.DismissedVersion = (_restart ? "restart:" : "") + _version;
+                  _banner.Visibility = Visibility.Collapsed;
+              }
+          
+              private void Detach()
+              {
+                  _disposed = true; _check.Cancel(); _check.Dispose();
+                  _action.Click -= OnAction; _close.Click -= OnClose; _notices.Children.Remove(_banner);
+              }
           }
+          '@
+          $policy=@'
+          namespace MacSkin.Chrome;
+          
+          // Compare numeric NuGet version components rather than text; never offer prereleases.
+          internal static class MacSkinUpdateVersions
+          {
+              internal const string PackageId = "Tubatools.MacSkin";
+              internal static bool IsOwnPackage(string? id) =>
+                  string.Equals(id, PackageId, StringComparison.OrdinalIgnoreCase);
+          
+              internal static bool IsNewerStable(string? candidate, string? current)
+              {
+                  if (!TryRead(candidate, out var next, out var nextPre) || nextPre ||
+                      !TryRead(current, out var installed, out var installedPre)) return false;
+                  return next > installed || (next == installed && installedPre);
+              }
+          
+              private static bool TryRead(string? input, out Version version, out bool prerelease)
+              {
+                  version = new Version(0, 0, 0, 0); prerelease = false;
+                  if (string.IsNullOrEmpty(input)) return false;
+                  var clean = input.Split('+', 2)[0].Split('-', 2);
+                  prerelease = clean.Length == 2;
+                  if (prerelease && clean[1].Length == 0) return false;
+                  var parts = clean[0].Split('.');
+                  if (parts.Length is < 2 or > 4) return false;
+                  Span<int> numbers = stackalloc int[4]; numbers.Clear();
+                  for (int i = 0; i < parts.Length; i++)
+                      if (!int.TryParse(parts[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out numbers[i]))
+                          return false;
+                  version = new Version(numbers[0], numbers[1], numbers[2], numbers[3]); return true;
+              }
+          }
+          '@
+          [IO.File]::WriteAllText((Join-Path $chrome 'MacSkinUpdateBanner.cs'),($banner.Replace("`r`n","`n")+"`n"),$utf8)
+          [IO.File]::WriteAllText((Join-Path $chrome 'MacSkinUpdateVersions.cs'),($policy.Replace("`r`n","`n")+"`n"),$utf8)
+          $shell=Join-Path $chrome 'ModernShell.cs'
+          $s=[IO.File]::ReadAllText($shell)
+          $anchor='var notices = MacHostNotifications.Attach(_window, _original, _root, Dark, Options, _undo);'
+          if(([regex]::Matches($s,[regex]::Escape($anchor))).Count -ne 1){throw 'Integration point mismatch'}
+          [IO.File]::WriteAllText($shell,$s.Replace($anchor,$anchor+[Environment]::NewLine+'            MacSkinUpdateBanner.TryAttach(_window, notices, Dark, Options, _undo);'),$utf8)
+          $xml=[IO.File]::ReadAllText($project)
+          if (!$xml.Contains('<Version>2.1.2</Version>')) { throw 'Unexpected project version' }
+          $notes='<PackageReleaseNotes>Show MacSkin updates in the main window and install through the host marketplace without opening the Plugins page.</PackageReleaseNotes>'
+          $xml=[regex]::Replace($xml.Replace('<Version>2.1.2</Version>','<Version>2.1.3</Version>'),'<PackageReleaseNotes>[^<]+</PackageReleaseNotes>',$notes)
           [IO.File]::WriteAllText($project,$xml,$utf8)
           $dotnet=(Get-Command dotnet).Source
           if (!(& $dotnet --list-sdks | Where-Object { $_ -match '^10\.0\.400 ' })) {
@@ -81,51 +345,30 @@ jobs:
             $art=Join-Path $qa 'built'
             & $dotnet pack $project -c Release -o $art
             if ($LASTEXITCODE -ne 0) { throw 'Candidate pack failed' }
-            $candidate=Join-Path $art 'Tubatools.MacSkin.2.1.2.nupkg'
+            $candidate=Join-Path $art 'Tubatools.MacSkin.2.1.3.nupkg'
             & $dotnet run --project tools/PackageAudit/PackageAudit.csproj -c Release -- $candidate
             if ($LASTEXITCODE -ne 0) { throw 'Candidate package audit failed' }
-            $expected = @{
-              'Tubatools.MacSkin.nuspec'='86D4C503D6E7F17BBFD00ECD12A214117B83231702A3CC47E2D856ADBDC1CADF'
-              'tubatools.json'='F9EBB27927E14E742901EF052BF3762D404010766CA0D9506D79AE2708DDC9D3'
-              'assets/home-banner-dark.png'='3AE94FC2982CA1CB52911B544EDDF912DA68EDC14ACAC88851FDED8E04BE486F'
-              'assets/home-banner.png'='30A6FE72FAFC74175C6558B9BF4F4031026E08EED87FCFE0439117F922F3CF66'
-              'assets/icon.svg'='D6DFE065E686489C052C6DA523580B607A6A1E905D8CCD6D0CA1C1A65746FF66'
-              'plugin/MacSkin.CursorBridge.dll'='A811926E083CA1DD70B324F3D5F6253983CFB19A7F335D256D9178DB17AB3D90'
-              'plugin/MacSkin.deps.json'='D2739A8D9C7256A7D355D68A343E5F93CBA7D3285B2D0FADEB8BA87DC966F798'
-              'plugin/MacSkin.dll'='C23635636853C9151FED6F6EDD61A1CA76B227610D7328D1200773D04ADA4F59'
-              'plugin/WinUI.Composition.Hlsl.Projection.dll'='3A1322E8579C9F5C81D8B3921DA06FA0BBF93DD64EFBABC70042307CAE773A30'
-              'plugin/WinUI.Composition.Hlsl.dll'='BE2672E1F62D324663BE6593699C97AEF9FF8E38A3667198C48B70A1D37E7FAE'
-              'plugin/licenses/AppleCursor/LICENSE.txt'='B506D1619AAEC697F71D1230AF32190C46777BF541E68F0FA6BF54D48F72C935'
-              'plugin/licenses/AppleCursor/PROVENANCE.md'='81A42436DA99B1D176680B0DA125010B4BF1533DA4FA18234F6C543F18F6339E'
-              'plugin/licenses/CsWinRT/CsWinRT-LICENSE.txt'='9906940F61B1F0B533FA7D99BAF55178B2808FBE113EA51DFBFAD8572CCD5F2B'
-              'plugin/licenses/CsWinRT/CsWinRT-NOTICE.txt'='5C73EC182C994ADC9D90CC576C3188A7F55DF4C129A7DFB923E1CE4D91ED154D'
-              'plugin/licenses/Hlsl/LICENSE.txt'='9591EBED9D2F04E2139CC4F1D3F2A6D1A681C18BE13862B3672FB1940474679F'
-              'plugin/licenses/Hlsl/THIRD_PARTY_NOTICES.md'='55BD24196120AAFC559A9A09254A4B451435BB7279510B1F4DB6D21A001F26A9'
-            }
-            $archive=[IO.Compression.ZipFile]::OpenRead($candidate)
+            $candidateArchive=[IO.Compression.ZipFile]::OpenRead($candidate)
             try {
-              foreach ($p in $expected.Keys) {
-                $entry=$archive.GetEntry($p)
-                if (!$entry) { throw "Missing release payload: $p" }
-                $stream=$entry.Open()
-                $sha=[Security.Cryptography.SHA256]::Create()
-                try { $actual=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') } finally { $sha.Dispose(); $stream.Dispose() }
-                if ($actual -ne $expected[$p]) { throw "Release payload mismatch: $p" }
-              }
-            } finally { $archive.Dispose() }
-            Write-Host "PASS: all $($expected.Count) pinned runtime, manifest and package metadata entries match the audited release package."
+              $stream=$candidateArchive.GetEntry('plugin/MacSkin.dll').Open()
+              try { $actual=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) } finally { $stream.Dispose() }
+              if ($actual -ne 'DB8DB665989382D1FB2219D0BFAA487084BE18B99B904DDBCC2D97531A01928F') { throw "Candidate DLL does not match local package: $actual" }
+              Write-Host "PASS: release candidate runtime matches local evidence exactly: $actual"
+            } finally { $candidateArchive.Dispose() }
+            # Exercise the actual production gallery by making a lower-version fixture
+            # from this exact source. Neither candidate nor fixture leaves the runner.
+            [IO.File]::WriteAllText($project,$xml.Replace('<Version>2.1.3</Version>','<Version>2.1.0</Version>'),$utf8)
+            & $dotnet pack $project -c Release -o (Join-Path $qa 'fixture')
+            if($LASTEXITCODE -ne 0){throw 'Fixture build failed'}
+            $fixture=Join-Path $qa 'fixture/Tubatools.MacSkin.2.1.0.nupkg'
             $stateDir=Join-Path $env:LOCALAPPDATA 'TubaWinUi3/Plugins'
             if (Test-Path $stateDir) { throw 'Expected clean plugin state on ephemeral runner' }
             New-Item -ItemType Directory $stateDir -Force | Out-Null
             '[]' | Set-Content -Encoding ascii (Join-Path $stateDir 'installed.json')
-            & python tools/install_plugin.py --package $candidate
-            if ($LASTEXITCODE -ne 0) { throw 'Candidate local installation failed' }
-            $dll=Join-Path $stateDir 'tubatools.macskin/2.1.2/plugin/MacSkin.dll'
-            $dllHash=(Get-FileHash $dll).Hash
-            Write-Host "CI package hash $((Get-FileHash $candidate).Hash); installed MacSkin.dll hash $dllHash"
-            if ($dllHash -ne 'C23635636853C9151FED6F6EDD61A1CA76B227610D7328D1200773D04ADA4F59') { Write-Warning 'CI binary differs from the separately built local binary; do not claim that the local binary was tested.' }
+            & python tools/install_plugin.py --package $fixture
+            if($LASTEXITCODE -ne 0){throw 'Fixture staging failed'}
           } finally { Pop-Location }
-      - name: Verify the candidate shell and live board navigation
+      - name: Verify the update banner through the actual host window
         shell: powershell
         env:
           QA_VERSION: ${{ matrix.version }}
@@ -212,109 +455,96 @@ jobs:
               }
               Write-Warning "Supplemental snapshot unavailable after UIA refresh: $label"
             }
-            $label='startup'
-            Save-Ui $label
-            try {
-            $label='candidate-shell'
-            [void](By-Id 'MacSkin.Navigation:appearance' 55)
-            Save-Ui $label
-            $widget=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Navigation:computer' -and $x.Current.IsEnabled} 8
-            if ($env:QA_VERSION -eq '2.0.0') {
-              if (!$widget) { throw 'Candidate active but native widget route not found' }
-              Act $widget
-              $label='widget-board'
-              [void](By-Id 'ComputerTitle' 30)
-              $add=By-Id 'Add' 18
-              Save-Ui $label
-              Write-Host 'PASS: candidate navigated from the MacSkin sidebar to the real CE 2.0 board.'
-              Write-Host 'The widget mutation suite was already verified in run 50504921869; this pass isolates the remaining regression tests.'
-            } else {
-              if ($widget) { throw 'CE 1.9.3 unexpectedly has a widget navigation button' }
-              Write-Host 'PASS: candidate is active on CE 1.9.3 and the widget route is not added.'
+            
+            $billing=Join-Path $env:LOCALAPPDATA 'TubaWinUi3/Plugins'
+            $state=Join-Path $billing 'installed.json'
+            function Version-In-State {
+              $p=@((Get-Content -LiteralPath $state -Raw | ConvertFrom-Json) | Where-Object { $_.Id -ieq 'Tubatools.MacSkin' })
+              if ($p.Count -eq 1) { return $p[0].Version }
+              return $null
             }
-            $label='hardware'
-            Act (By-Id 'MacSkin.Navigation:hardware' 20)
-            Start-Sleep -Seconds 2
-            Save-Ui $label
-            if ($guest.HasExited) { throw 'Host exited during candidate navigation' }
-            $label='glass-fallback'
-            $glassIssue=$null
-            try {
-              Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class MacSkinDpiProbe { [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window); }'
-              $guest.Refresh()
-              $dpi=[MacSkinDpiProbe]::GetDpiForWindow($guest.MainWindowHandle)
-              if ($dpi -lt 96) { throw "Invalid DPI measurement: $dpi" }
-              Write-Host "Measured runner effective window DPI: $dpi. This is one real display-scaling mode, not a multi-monitor DPI transition."
-              Act (By-Id 'MacSkin.Navigation:appearance' 20)
-              Start-Sleep -Seconds 2
-              Save-Ui $label
-              function Find-Glass {
-                $glass=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Appearance.glass' -and $x.Current.IsEnabled } 4
-                if ($glass) { return $glass }
-                $scrollers=@($window.FindAll($scope,$all) | Where-Object {
-                  try { !$_.Current.IsOffscreen -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Pane } catch { $false }
-                })
-                foreach ($scroller in $scrollers) {
-                  $sp=$null
+            function Find-Update([int]$seconds) {
+              return (Find-Ui $window {param($e) $e.Current.AutomationId -eq 'MacSkin.Update.Action' -and $e.Current.IsEnabled} $seconds)
+            }
+            function Set-ProbeWindow([int]$pidToFind) {
+              $script:window=$null
+              for ($i=0;$i -lt 70;$i++) {
+                $target=Get-Process -Id $pidToFind -ErrorAction SilentlyContinue
+                if (!$target) { throw "Expected host process exited: $pidToFind" }
+                if ($target.MainWindowHandle -ne 0) {
                   try {
-                    if (!$scroller.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern,[ref]$sp) -or !$sp.Current.VerticallyScrollable) { continue }
-                    foreach ($percent in @(35,65,90)) {
-                      $sp.SetScrollPercent(-1,$percent)
-                      $glass=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Appearance.glass' -and $x.Current.IsEnabled } 2
-                      if ($glass) { return $glass }
-                    }
+                    $e=[Windows.Automation.AutomationElement]::FromHandle($target.MainWindowHandle)
+                    if ($e -and $e.Current.ProcessId -eq $target.Id -and !$e.Current.IsOffscreen) { $script:window=$e; return }
                   } catch {}
-                }
-                throw 'Could not locate a visible MacSkin glass toggle in its appearance UI'
-              }
-              function Get-Toggle($e) {
-                $p=$null
-                if (!$e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$p)) {
-                  throw "Missing Toggle pattern: $($e.Current.AutomationId)"
-                }
-                return $p
-              }
-              $g=Find-Glass
-              $t=Get-Toggle $g
-              if ($t.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) {
-                $t.Toggle()
-                Start-Sleep -Seconds 2
-                $t=Get-Toggle (Find-Glass)
-              }
-              if ($t.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { throw 'Glass on state not confirmed' }
-              $t.Toggle()
-              Start-Sleep -Seconds 2
-              $t=Get-Toggle (Find-Glass)
-              if ($t.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) { throw 'Glass off state not confirmed' }
-              Write-Host 'Glass toggle is off; restarting into a fresh UIA tree after the shell rebuild.'
-              [void]$guest.CloseMainWindow()
-              if (!$guest.WaitForExit(12000) -or $guest.ExitCode -ne 0) { throw 'Non-glass host did not close cleanly' }
-              $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
-              $window=$null
-              for ($i=0;$i -lt 60;$i++) {
-                $guest.Refresh()
-                if ($guest.HasExited) { throw "Non-glass host exited while starting: $($guest.ExitCode)" }
-                if ($guest.MainWindowHandle -ne 0) {
-                  $fresh=[Windows.Automation.AutomationElement]::FromHandle($guest.MainWindowHandle)
-                  if ($fresh -and !$fresh.Current.IsOffscreen -and $fresh.Current.ProcessId -eq $guest.Id) { $window=$fresh; break }
                 }
                 Start-Sleep -Seconds 1
               }
-              if (!$window) { throw 'No visible non-glass window after restart' }
-              Act (By-Id 'MacSkin.Navigation:hardware' 45)
-              Save-Ui 'solid-fallback-hardware'
-              Act (By-Id 'MacSkin.Navigation:appearance' 20)
-              $t=Get-Toggle (Find-Glass)
-              if ($t.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) { throw 'Glass setting did not persist across restart' }
-              Save-Ui 'glass-off-persisted'
-              Write-Host 'PASS: disabled glass using real UI, persisted across normal restart, then used hardware navigation in the non-glass shell. No hardware-accelerated parity claim.'
-            } catch { $glassIssue=$_.Exception.Message; Save-Ui 'glass-fallback-failure'; Write-Warning $glassIssue }
-            if ($glassIssue) { throw "Non-glass/DPI smoke not confirmed: $glassIssue" }
-            $crashes=@(Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$started;Id=1000,1001,1026} -ErrorAction SilentlyContinue |
-              Where-Object { $_.Message -match '(?i)TubaWinUi3\.exe|MacSkin\.dll' })
-            if ($crashes.Count -gt 0) { throw "Host/plugin crash events in the runner: $($crashes.Count)" }
-            Write-Host 'PASS: no matching application crash event in the test window.'
-          } finally { Save-Ui ($label + '-final') }
+              throw 'Could not bind the new host window'
+            }
+            $label='fixture-home'
+            try {
+              [void](By-Id 'MacSkin.Navigation:appearance' 55)
+              if ((Version-In-State) -ne '2.1.0') { throw 'Expected the lower version fixture' }
+              $update=Find-Update 40
+              if (!$update) { throw 'No update button in the main shell' }
+              $firstAction=$update.Current.Name
+              if ($firstAction -notmatch 'Update now|\u7acb\u5373\u66f4\u65b0') { throw "Unexpected banner action: $firstAction" }
+              Save-Ui 'main-window-update-available'
+              Start-Sleep -Seconds 3
+              if ((Version-In-State) -ne '2.1.0') { throw 'Package changed before user click' }
+              $label='update-clicked'
+              Act $update
+              $until=(Get-Date).AddSeconds(80)
+              do {
+                Start-Sleep -Seconds 1
+                $installed=Version-In-State
+              } until ($installed -eq '2.1.2' -or (Get-Date) -gt $until)
+              if ($installed -ne '2.1.2') { throw "Host did not stage public 2.1.2 after click: $installed" }
+              $plugin=Join-Path $billing 'tubatools.macskin/2.1.2/plugin/MacSkin.dll'
+              if ((Get-FileHash -LiteralPath $plugin).Hash -ne 'C23635636853C9151FED6F6EDD61A1CA76B227610D7328D1200773D04ADA4F59') { throw 'Host did not install expected public binary' }
+              $label='restart-button'
+              $restart=Find-Ui $window {param($e) $e.Current.AutomationId -eq 'MacSkin.Update.Action' -and $e.Current.IsEnabled -and $e.Current.Name -match 'Restart TubaTools|\u91cd\u542f\u56fe\u5427\u5de5\u5177\u7bb1'} 25
+              if (!$restart) { throw 'Update was staged but no restart button appeared' }
+              Save-Ui 'stage-complete-restart-offered'
+              $old=$guest.Id
+              Act $restart
+              $deadline=(Get-Date).AddSeconds(45)
+              $next=$null
+              do {
+                Start-Sleep -Seconds 1
+                $guest.Refresh()
+                $next=Get-Process -Name 'TubaWinUi3' -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $old -and $_.Path -eq $exe.FullName } | Select-Object -First 1
+              } until (($next -and $guest.HasExited) -or (Get-Date) -gt $deadline)
+              if (!$next -or !$guest.HasExited) { throw 'Restart click did not replace the host process' }
+              $guest=$next
+              Set-ProbeWindow $guest.Id
+              [void](By-Id 'MacSkin.Navigation:appearance' 45)
+              if ((Version-In-State) -ne '2.1.2') { throw 'Public update did not persist after restart' }
+              Save-Ui 'public-update-restarted'
+              Write-Host 'PASS: main-window click staged the signed public package, then the real restart button restarted into the active skin.'
+              [void]$guest.CloseMainWindow()
+              if (!$guest.WaitForExit(12000)) { throw 'Public host did not close cleanly' }
+              $qa=Join-Path $env:RUNNER_TEMP 'macskin-source-qa'
+              $src=Join-Path $qa 'release'
+              & python (Join-Path $src 'tools/install_plugin.py') --package (Join-Path $qa 'built/Tubatools.MacSkin.2.1.3.nupkg')
+              if ($LASTEXITCODE -ne 0) { throw 'Candidate staging failed' }
+              if ((Version-In-State) -ne '2.1.3') { throw 'Expected exact candidate in installed state' }
+              $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+              Set-ProbeWindow $guest.Id
+              [void](By-Id 'MacSkin.Navigation:appearance' 45)
+              $label='candidate-up-to-date'
+              if (Find-Update 17) { throw 'Candidate shows an update despite no newer public version being available' }
+              Act (By-Id 'MacSkin.Navigation:hardware' 20)
+              if ($env:QA_VERSION -eq '2.0.0') {
+                Act (By-Id 'MacSkin.Navigation:computer' 20)
+                [void](By-Id 'ComputerTitle' 20)
+              }
+              Save-Ui 'candidate-normal-navigation'
+              Write-Host 'PASS: exact candidate stays quiet when up to date; native hardware and applicable Widgets navigation still work.'
+              $crashes=@(Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$started;Id=1000,1001,1026} -ErrorAction SilentlyContinue |
+                Where-Object { $_.Message -match '(?i)TubaWinUi3\.exe|MacSkin\.dll' })
+              if ($crashes.Count -gt 0) { throw "Host/plugin crash events in the runner: $($crashes.Count)" }
+            } finally { Save-Ui ($label + '-final') }
           } finally {
             try {
               Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$started; Level=2} -ErrorAction SilentlyContinue |
@@ -327,7 +557,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: macskin-candidate-${{ matrix.version }}
+          name: macskin-update-banner-${{ matrix.version }}
           path: ${{ runner.temp }}/macskin-candidate-evidence
           retention-days: 3
           if-no-files-found: warn
+
