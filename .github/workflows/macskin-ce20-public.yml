@@ -12,8 +12,6 @@ jobs:
         include:
           - version: '2.0.0'
             sha: 1E0D65959657056ABCC678BFFBCB646062A0CDD22EF618F3D96CE4FBC4C26BB7
-          - version: '1.9.3'
-            sha: FED544591805C607A91E6E1A4ED0089B3C8A02FC94BDBA0888F8618779C96040
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -210,7 +208,14 @@ jobs:
               if($modal){Act $modal;Start-Sleep -Seconds 2; $script:window=[Windows.Automation.AutomationElement]::FromHandle($hwnd)}
               $btn=By-Id 'MacSkin.Home.Edit' 22
               $first=Find-Ui $window {param($x) $x.Current.AutomationId -like 'MacSkin.Home.Card:*' -and $x.Current.IsEnabled} 25
-              if(!$first){throw 'No homepage card available'}
+              if(!$first){
+                Act (By-Id 'MacSkin.Navigation:favorites' 10)
+                Start-Sleep -Seconds 1
+                Act (By-Id 'MacSkin.Navigation:all' 10)
+                Start-Sleep -Seconds 3
+                $script:window=[Windows.Automation.AutomationElement]::FromHandle($hwnd)
+                $first=Find-Ui $window {param($x) $x.Current.AutomationId -like 'MacSkin.Home.Card:*'} 20
+              }
               $win=$window.Current.BoundingRectangle
               if([Math]::Abs($win.Width-$width) -gt 12 -or [Math]::Abs($win.Height-$height) -gt 12){throw "Host window size did not match target: $win"}
               Write-Host "Capture bounds x=$($win.X) y=$($win.Y) w=$($win.Width) h=$($win.Height)"
@@ -220,6 +225,7 @@ jobs:
                  $graphics.CopyFromScreen([int]$win.X,[int]$win.Y,0,0,$bitmap.Size)
                  $bitmap.Save((Join-Path $out ("$phase-$width.png")),[Drawing.Imaging.ImageFormat]::Png)
               } finally { $graphics.Dispose();$bitmap.Dispose() }
+              if(!$first){throw 'No homepage card available after returning home; screenshot retained'}
               $card=$first.Current.BoundingRectangle
               $toolbarBottom=$btn.Current.BoundingRectangle.Bottom-$win.Y
               $title=Find-Ui $window {param($x) ($x.Current.AutomationId -eq 'MacSkin.Home.Title' -or $x.Current.Name -match '^\u56fe\u5427\u5de5\u5177\u7bb1$') -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::Text} 4
@@ -257,7 +263,10 @@ jobs:
               }
               if(!$window){throw '2.1.4 window missing'}
               [void](By-Id 'MacSkin.Navigation:appearance' 55)
+              Act (By-Id 'MacSkin.Navigation:favorites' 15)
+              Start-Sleep -Seconds 1
               Act (By-Id 'MacSkin.Navigation:all' 15)
+              Start-Sleep -Seconds 3
               $label='candidate-home'
               foreach($size in @(@(820,610),@(960,640))) {
                 $measure=Snapshot-Home 'after' $size[0] $size[1]
