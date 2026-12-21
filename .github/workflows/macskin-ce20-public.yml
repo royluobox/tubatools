@@ -37,123 +37,33 @@ jobs:
           } finally { $archive.Dispose() }
           $src=Join-Path $qa 'release'
           Expand-Archive (Join-Path $qa 'SOURCES.zip') $src
-          $b=$src
-          $p=Join-Path $b 'src\MacSkin\Chrome'
           $u=[Text.UTF8Encoding]::new($false)
-          function Edit($file,$from,$to) {
-           $s=[IO.File]::ReadAllText($file)
-           if(([regex]::Matches($s,[regex]::Escape($from))).Count -ne 1){throw "Anchor mismatch in $file"}
-           [IO.File]::WriteAllText($file,$s.Replace($from,$to),$u)
-          }
-          $layout=@'
-          namespace MacSkin.Chrome;
-          
-          internal readonly record struct MacSkinHomeLayout(double TitleTop, double CardsTop, double ArtworkHeight, double FadeStart)
-          {
-              internal const double LibraryTopInset = 79;
-              private const double ToolbarHeight = 64;
-              private const double TitleGap = 14;
-              private const double AdditionalArtworkBottom = 20;
-          
-              internal static double LibraryPadding(bool home, double noticeHeight) =>
-                  home ? 0 : LibraryTopInset + Math.Max(0, noticeHeight);
-          
-              internal static MacSkinHomeLayout Measure(double width, double noticeHeight)
-              {
-                  double reservedTop = LibraryTopInset + Math.Max(0, noticeHeight);
-                  double previousHeight = width > 0 ? Math.Clamp(width / 3.15, 224, 320) : 285;
-                  // Keep the old window-relative card position; only the artwork extends upward and slightly below its old edge.
-                  double cardTop = reservedTop + Math.Max(114, previousHeight - 106);
-                  double artBottom = reservedTop + previousHeight + AdditionalArtworkBottom;
-                  double titleTop = ToolbarHeight + Math.Max(0, noticeHeight) + TitleGap;
-                  return new(titleTop, cardTop, artBottom, Math.Clamp((cardTop - 22) / artBottom, 0.60, 0.85));
-              }
-          }
-          
+          $env:HERO_PATCH=@'
+          [["src/MacSkin/Chrome/ModernShell.cs","1225a7c5c72d0600d4e58454b3a0f1f122da89c05283871898cb06f1287c490f","6efb0487b8c0e5c23c4c9e409ca9a5f09b21a67a84f31161d6a1bae2d0d1900a",[[11484,11639,"ICAgICAgICAgICAgICAgICAgICBVcGRhdGVMaWJyYXJ5VG9wSW5zZXQoKTsNCg=="]]],["src/MacSkin/Chrome/ModernShell.Home.cs","102dbdd6a5135fc97c08b5afdb0f94e3ebad09ece79d796fced29f568ec12f7f","0a933076c722571b119f7600031ace53eaa5ef27c82c8362badb03da5066487b",[[497,497,"ICAgIHByaXZhdGUgQWN0aW9uPyBfZml0SG9tZUhlcm87DQo="],[2211,2272,"ICAgICAgICAgICAgTmFtZSA9ICJNYWNTa2luSG9tZUlsbHVzdHJhdGlvbiIsIEhlaWdodCA9IE1hY1NraW5Ib21lTGF5b3V0Lk1lYXN1cmUoMCwgMCkuQXJ0d29ya0hlaWdodCwNCg=="],[3016,3016,"ICAgICAgICB2YXIgZmFkZVN0YXJ0ID0gbmV3IEdyYWRpZW50U3RvcCB7IE9mZnNldCA9IDAuNzIsIENvbG9yID0gTWljcm9zb2Z0LlVJLkNvbG9ycy5UcmFuc3BhcmVudCB9Ow0K"],[3312,3410,"ICAgICAgICAgICAgICAgICAgICBmYWRlU3RhcnQsDQo="],[3585,3721,"ICAgICAgICB2YXIgaGVhZGVyID0gbmV3IEdyaWQgeyBOYW1lID0gIk1hY1NraW5Ib21lSW50cm8iLCBNYXJnaW4gPSBuZXcgVGhpY2tuZXNzKDI0LCBNYWNTa2luSG9tZUxheW91dC5NZWFzdXJlKDAsIDApLlRpdGxlVG9wLCBMaWJyYXJ5QWN0aW9uRW5kSW5zZXQsIDApLCBWZXJ0aWNhbEFsaWdubWVudCA9IFZlcnRpY2FsQWxpZ25tZW50LlRvcCB9Ow0K"],[4386,4386,"ICAgICAgICBBdXRvbWF0aW9uUHJvcGVydGllcy5TZXRBdXRvbWF0aW9uSWQoZ3JlZXRpbmcsICJNYWNTa2luLkhvbWUuR3JlZXRpbmciKTsNCiAgICAgICAgQXV0b21hdGlvblByb3BlcnRpZXMuU2V0QXV0b21hdGlvbklkKHRpdGxlLCAiTWFjU2tpbi5Ib21lLlRpdGxlIik7DQo="],[5627,5730,"ICAgICAgICB2YXIgY2FyZFJvdyA9IG5ldyBHcmlkIHsgTmFtZSA9ICJNYWNTa2luSG9tZUNhcmRSb3ciLCBNYXJnaW4gPSBuZXcgVGhpY2tuZXNzKDAsIE1hY1NraW5Ib21lTGF5b3V0Lk1lYXN1cmUoMCwgMCkuQ2FyZHNUb3AsIDAsIDQpIH07DQo="],[8267,8725,"ICAgICAgICB2b2lkIEZpdEhlcm8oZG91YmxlIHdpZHRoKQogICAgICAgIHsKICAgICAgICAgICAgdmFyIGxheW91dCA9IE1hY1NraW5Ib21lTGF5b3V0Lk1lYXN1cmUod2lkdGgsIF9ub3RpY2VIZWlnaHQpOwogICAgICAgICAgICBhcnR3b3JrLkhlaWdodCA9IHdhc2guSGVpZ2h0ID0gbGF5b3V0LkFydHdvcmtIZWlnaHQ7CiAgICAgICAgICAgIGZhZGVTdGFydC5PZmZzZXQgPSBsYXlvdXQuRmFkZVN0YXJ0OwogICAgICAgICAgICBoZWFkZXIuTWFyZ2luID0gbmV3IFRoaWNrbmVzcygyNCwgbGF5b3V0LlRpdGxlVG9wLCBMaWJyYXJ5QWN0aW9uRW5kSW5zZXQsIDApOwogICAgICAgICAgICBjYXJkUm93Lk1hcmdpbiA9IG5ldyBUaGlja25lc3MoMCwgbGF5b3V0LkNhcmRzVG9wLCAwLCA0KTsKICAgICAgICB9CiAgICAgICAgX2ZpdEhvbWVIZXJvID0gKCkgPT4gRml0SGVybyhoZXJvLkFjdHVhbFdpZHRoKTsKICAgICAgICBoZXJvLlNpemVDaGFuZ2VkICs9IChfLCBhcmdzKSA9PgogICAgICAgIHsKICAgICAgICAgICAgRml0SGVybyhhcmdzLk5ld1NpemUuV2lkdGgpOwogICAgICAgICAgICBoZXJvLkNsaXAgPSBuZXcgUmVjdGFuZ2xlR2VvbWV0cnkKICAgICAgICAgICAgewogICAgICAgICAgICAgICAgUmVjdCA9IG5ldyBXaW5kb3dzLkZvdW5kYXRpb24uUmVjdCgwLCAwLCBhcmdzLk5ld1NpemUuV2lkdGgsIGFyZ3MuTmV3U2l6ZS5IZWlnaHQpCiAgICAgICAgICAgIH07Cg=="]]],["src/MacSkin/Chrome/ModernShell.Library.cs","a7701d282d410819ce115403c376471c8ff1cad62791f35a41e3dea7ac920b32","9d558bacaea532989f317ad74b1a852b5d49c31aa7c9dad5efe6f60a9a81ccfb",[[1385,1477,"ICAgICAgICB2YXIgYm9keSA9IG5ldyBTdGFja1BhbmVsIHsgU3BhY2luZyA9IDIwLCBQYWRkaW5nID0gbmV3IFRoaWNrbmVzcygwLCBNYWNTa2luSG9tZUxheW91dC5MaWJyYXJ5VG9wSW5zZXQsIDAsIDI0KSB9Ow0K"],[18659,18659,"ICAgIHByaXZhdGUgdm9pZCBVcGRhdGVMaWJyYXJ5VG9wSW5zZXQoKQogICAgewogICAgICAgIGlmIChfbGlicmFyeT8uQ29udGVudCBpcyBTdGFja1BhbmVsIGJvZHkpCiAgICAgICAgewogICAgICAgICAgICBib29sIGhvbWUgPSBfaG9tZT8uVmlzaWJpbGl0eSA9PSBWaXNpYmlsaXR5LlZpc2libGU7CiAgICAgICAgICAgIHZhciBwYWRkaW5nID0gbmV3IFRoaWNrbmVzcygwLCBNYWNTa2luSG9tZUxheW91dC5MaWJyYXJ5UGFkZGluZyhob21lLCBfbm90aWNlSGVpZ2h0KSwgMCwgMjQpOwogICAgICAgICAgICBpZiAoYm9keS5QYWRkaW5nICE9IHBhZGRpbmcpIGJvZHkuUGFkZGluZyA9IHBhZGRpbmc7CiAgICAgICAgICAgIGlmIChob21lKSBfZml0SG9tZUhlcm8/Lkludm9rZSgpOwogICAgICAgIH0KICAgIH0KDQo="],[19885,19885,"ICAgICAgICBVcGRhdGVMaWJyYXJ5VG9wSW5zZXQoKTsNCg=="]]],["src/MacSkin/Chrome/MacSkinHomeLayout.cs","e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","d9396e64111ad2fe058ad7331580e33290b61de2ab3f7d1cd999109b726e8858",[[0,0,"bmFtZXNwYWNlIE1hY1NraW4uQ2hyb21lOwoKaW50ZXJuYWwgcmVhZG9ubHkgcmVjb3JkIHN0cnVjdCBNYWNTa2luSG9tZUxheW91dChkb3VibGUgVGl0bGVUb3AsIGRvdWJsZSBDYXJkc1RvcCwgZG91YmxlIEFydHdvcmtIZWlnaHQsIGRvdWJsZSBGYWRlU3RhcnQpCnsKICAgIGludGVybmFsIGNvbnN0IGRvdWJsZSBMaWJyYXJ5VG9wSW5zZXQgPSA3OTsKICAgIHByaXZhdGUgY29uc3QgZG91YmxlIFRvb2xiYXJIZWlnaHQgPSA2NDsKICAgIHByaXZhdGUgY29uc3QgZG91YmxlIFRpdGxlR2FwID0gMTQ7CiAgICBwcml2YXRlIGNvbnN0IGRvdWJsZSBBZGRpdGlvbmFsQXJ0d29ya0JvdHRvbSA9IDIwOwoKICAgIGludGVybmFsIHN0YXRpYyBkb3VibGUgTGlicmFyeVBhZGRpbmcoYm9vbCBob21lLCBkb3VibGUgbm90aWNlSGVpZ2h0KSA9PgogICAgICAgIGhvbWUgPyAwIDogTGlicmFyeVRvcEluc2V0ICsgTWF0aC5NYXgoMCwgbm90aWNlSGVpZ2h0KTsKCiAgICBpbnRlcm5hbCBzdGF0aWMgTWFjU2tpbkhvbWVMYXlvdXQgTWVhc3VyZShkb3VibGUgd2lkdGgsIGRvdWJsZSBub3RpY2VIZWlnaHQpCiAgICB7CiAgICAgICAgZG91YmxlIHJlc2VydmVkVG9wID0gTGlicmFyeVRvcEluc2V0ICsgTWF0aC5NYXgoMCwgbm90aWNlSGVpZ2h0KTsKICAgICAgICBkb3VibGUgcHJldmlvdXNIZWlnaHQgPSB3aWR0aCA+IDAgPyBNYXRoLkNsYW1wKHdpZHRoIC8gMy4xNSwgMjI0LCAzMjApIDogMjg1OwogICAgICAgIC8vIEtlZXAgdGhlIG9sZCB3aW5kb3ctcmVsYXRpdmUgY2FyZCBwb3NpdGlvbjsgb25seSB0aGUgYXJ0d29yayBleHRlbmRzIHVwd2FyZCBhbmQgc2xpZ2h0bHkgYmVsb3cgaXRzIG9sZCBlZGdlLgogICAgICAgIGRvdWJsZSBjYXJkVG9wID0gcmVzZXJ2ZWRUb3AgKyBNYXRoLk1heCgxMTQsIHByZXZpb3VzSGVpZ2h0IC0gMTA2KTsKICAgICAgICBkb3VibGUgYXJ0Qm90dG9tID0gcmVzZXJ2ZWRUb3AgKyBwcmV2aW91c0hlaWdodCArIEFkZGl0aW9uYWxBcnR3b3JrQm90dG9tOwogICAgICAgIGRvdWJsZSB0aXRsZVRvcCA9IFRvb2xiYXJIZWlnaHQgKyBNYXRoLk1heCgwLCBub3RpY2VIZWlnaHQpICsgVGl0bGVHYXA7CiAgICAgICAgcmV0dXJuIG5ldyh0aXRsZVRvcCwgY2FyZFRvcCwgYXJ0Qm90dG9tLCBNYXRoLkNsYW1wKChjYXJkVG9wIC0gMjIpIC8gYXJ0Qm90dG9tLCAwLjYwLCAwLjg1KSk7CiAgICB9Cn0K"]]],["src/MacSkin/MacSkin.csproj","b71a300af2882375d096917d6ef5d99c9ae11b470f1e3c2b6e3873cc655debe5","1a3304c339d2b2af4bf6971d1e4d498ad59bf46368eeedbd6a5de9d2e5e2e95e",[[629,659,"ICAgIDxWZXJzaW9uPjIuMS40PC9WZXJzaW9uPg0K"],[2712,2875,"ICAgIDxQYWNrYWdlUmVsZWFzZU5vdGVzPkV4dGVuZCB0aGUgaG9tZXBhZ2UgYXJ0d29yayB0byB0aGUgdG9wIGVkZ2UsIGNsZWFyIHRoZSBmbG9hdGluZyB0b29sYmFyIGFuZCBwcmVzZXJ2ZSB0aGUgb3JpZ2luYWwgZmVhdHVyZSBjYXJkIHBvc2l0aW9ucy48L1BhY2thZ2VSZWxlYXNlTm90ZXM+DQo="]]],["qa-home/Program.cs","e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","de39f68bf4ea0774da571fb03f4cf047fa8c96ff93c5a81ff6d90ee189e00a9f",[[0,0,"dXNpbmcgTWFjU2tpbi5DaHJvbWU7CmludCBuPTA7CmZvcmVhY2ggKGRvdWJsZSB3aWR0aCBpbiBuZXcgZG91YmxlW117MzYwLDU0MCw3MDAsODMyLDEwMjQsMTMxMCwxOTIwLDI1NjB9KQpmb3JlYWNoIChkb3VibGUgbm90aWNlIGluIG5ldyBkb3VibGVbXXswLDQ2LDg1LDE1MH0pCnsKICAgIHZhciBmb3VuZD1NYWNTa2luSG9tZUxheW91dC5NZWFzdXJlKHdpZHRoLG5vdGljZSk7CiAgICBkb3VibGUgb2xkSGVpZ2h0PU1hdGguQ2xhbXAod2lkdGgvMy4xNSwyMjQsMzIwKTsKICAgIGRvdWJsZSBvbGRDYXJkPTc5K25vdGljZStNYXRoLk1heCgxMTQsb2xkSGVpZ2h0LTEwNik7CiAgICBpZiAoZm91bmQuQ2FyZHNUb3AhPW9sZENhcmQpIHRocm93IG5ldyBFeGNlcHRpb24oIkNhcmQgbW92ZWQiKTsKICAgIGlmIChmb3VuZC5UaXRsZVRvcDw2NCtub3RpY2UrMTIgfHwgZm91bmQuVGl0bGVUb3ArNzg+Zm91bmQuQ2FyZHNUb3ApIHRocm93IG5ldyBFeGNlcHRpb24oIlRpdGxlIGNvbGxpc2lvbiIpOwogICAgaWYgKGZvdW5kLkFydHdvcmtIZWlnaHQhPTc5K25vdGljZStvbGRIZWlnaHQrMjAgfHwgZm91bmQuQXJ0d29ya0hlaWdodC1mb3VuZC5DYXJkc1RvcDwxMjAgfHwKICAgICAgICBmb3VuZC5BcnR3b3JrSGVpZ2h0PmZvdW5kLkNhcmRzVG9wKzE0NCB8fCBmb3VuZC5GYWRlU3RhcnQgaXMgPD0wIG9yID49MSkgdGhyb3cgbmV3IEV4Y2VwdGlvbigiQXJ0d29yayBvdmVybGFwIik7CiAgICBpZiAoTWFjU2tpbkhvbWVMYXlvdXQuTGlicmFyeVBhZGRpbmcodHJ1ZSxub3RpY2UpIT0wIHx8IE1hY1NraW5Ib21lTGF5b3V0LkxpYnJhcnlQYWRkaW5nKGZhbHNlLG5vdGljZSkhPTc5K25vdGljZSkKICAgICAgICB0aHJvdyBuZXcgRXhjZXB0aW9uKCJMaWJyYXJ5IHBhZGRpbmcgb3V0c2lkZSBob21lIGNoYW5nZWQiKTsKICAgIG4rKzsKfQpDb25zb2xlLldyaXRlTGluZSgkIlBBU1M6IHtufSB3aWR0aHMgLyBub3RpY2UgY29tYmluYXRpb25zOyB1bmNoYW5nZWQgY2FyZCBZLCB0b29sYmFyIGNsZWFyYW5jZSBhbmQgYXJ0d29yayBvdmVybGFwLiIpOwo="]]],["qa-home/HomeLayoutTests.csproj","e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","50e82bd51af9507cb6725f18e22c2d577c15ca02d6e49ce584b4de32ae4de4fe",[[0,0,"PFByb2plY3QgU2RrPSJNaWNyb3NvZnQuTkVULlNkayI+PFByb3BlcnR5R3JvdXA+PFRhcmdldEZyYW1ld29yaz5uZXQxMC4wPC9UYXJnZXRGcmFtZXdvcms+PE91dHB1dFR5cGU+RXhlPC9PdXRwdXRUeXBlPjxJbXBsaWNpdFVzaW5ncz5lbmFibGU8L0ltcGxpY2l0VXNpbmdzPjwvUHJvcGVydHlHcm91cD48SXRlbUdyb3VwPjxDb21waWxlIEluY2x1ZGU9Ii4uL3NyYy9NYWNTa2luL0Nocm9tZS9NYWNTa2luSG9tZUxheW91dC5jcyIgLz48L0l0ZW1Hcm91cD48L1Byb2plY3Q+"]]]]
           '@
-          [IO.File]::WriteAllText((Join-Path $p 'MacSkinHomeLayout.cs'),$layout,$u)
-          $f=Join-Path $p 'ModernShell.Home.cs'
-          Edit $f '    private FrameworkElement? _home;' ('    private FrameworkElement? _home;'+[Environment]::NewLine+'    private Action? _fitHomeHero;')
-          Edit $f 'Name = "MacSkinHomeIllustration", Height = 285,' 'Name = "MacSkinHomeIllustration", Height = MacSkinHomeLayout.Measure(0, 0).ArtworkHeight,'
-          Edit $f '        wash.Children.Add(new Border' ('        var fadeStart = new GradientStop { Offset = 0.72, Color = Microsoft.UI.Colors.Transparent };'+[Environment]::NewLine+'        wash.Children.Add(new Border')
-          Edit $f 'new GradientStop { Offset = 0.64, Color = Microsoft.UI.Colors.Transparent },' 'fadeStart,'
-          Edit $f 'new Thickness(24, 20, LibraryActionEndInset, 0)' 'new Thickness(24, MacSkinHomeLayout.Measure(0, 0).TitleTop, LibraryActionEndInset, 0)'
-          Edit $f 'var header = new Grid { Margin' 'var header = new Grid { Name = "MacSkinHomeIntro", Margin'
-          Edit $f '        intro.Children.Add(greeting);' ('        AutomationProperties.SetAutomationId(greeting, "MacSkin.Home.Greeting");'+[Environment]::NewLine+'        AutomationProperties.SetAutomationId(title, "MacSkin.Home.Title");'+[Environment]::NewLine+'        intro.Children.Add(greeting);')
-          Edit $f 'new Thickness(0, 177, 0, 4)' 'new Thickness(0, MacSkinHomeLayout.Measure(0, 0).CardsTop, 0, 4)'
-          $s=[IO.File]::ReadAllText($f)
-          $start=$s.IndexOf('        hero.SizeChanged += (_, args) =>')
-          $end=$s.IndexOf('        _undo.Add("home-glass-cards"', $start)
-          if($start -lt 0 -or $end -lt $start){throw 'Hero size hook mismatch'}
-          $block=@'
-                  void FitHero(double width)
-                  {
-                      var layout = MacSkinHomeLayout.Measure(width, _noticeHeight);
-                      artwork.Height = wash.Height = layout.ArtworkHeight;
-                      fadeStart.Offset = layout.FadeStart;
-                      header.Margin = new Thickness(24, layout.TitleTop, LibraryActionEndInset, 0);
-                      cardRow.Margin = new Thickness(0, layout.CardsTop, 0, 4);
-                  }
-                  _fitHomeHero = () => FitHero(hero.ActualWidth);
-                  hero.SizeChanged += (_, args) =>
-                  {
-                      FitHero(args.NewSize.Width);
-                      hero.Clip = new RectangleGeometry
-                      {
-                          Rect = new Windows.Foundation.Rect(0, 0, args.NewSize.Width, args.NewSize.Height)
-                      };
-                  };
+          $patchScript=@'
+          import os,json,base64,hashlib,sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          sha=lambda x:hashlib.sha256(x).hexdigest()
+          for name,before,after,ops in json.loads(os.environ['HERO_PATCH']):
+              p=root/name
+              old=p.read_bytes() if p.is_file() else b''
+              if sha(old)!=before: raise SystemExit(f'Baseline content mismatch: {name}')
+              result=bytearray()
+              pos=0
+              for start,end,contents in ops:
+                  result.extend(old[pos:start])
+                  result.extend(base64.b64decode(contents))
+                  pos=end
+              result.extend(old[pos:])
+              if sha(result)!=after: raise SystemExit(f'Candidate source mismatch: {name}')
+              p.parent.mkdir(parents=True,exist_ok=True)
+              p.write_bytes(result)
+          print('PASS: all patched source files match local candidate byte for byte')
           '@
-          [IO.File]::WriteAllText($f,$s.Substring(0,$start)+$block+[Environment]::NewLine+$s.Substring($end),$u)
-          $f=Join-Path $p 'ModernShell.Library.cs'
-          Edit $f 'Padding = new Thickness(0, 79, 0, 24)' 'Padding = new Thickness(0, MacSkinHomeLayout.LibraryTopInset, 0, 24)'
-          $method=@'
-              private void UpdateLibraryTopInset()
-              {
-                  if (_library?.Content is StackPanel body)
-                  {
-                      bool home = _home?.Visibility == Visibility.Visible;
-                      var padding = new Thickness(0, MacSkinHomeLayout.LibraryPadding(home, _noticeHeight), 0, 24);
-                      if (body.Padding != padding) body.Padding = padding;
-                      if (home) _fitHomeHero?.Invoke();
-                  }
-              }
-          
-          '@
-          Edit $f '    private void RenderTools()' ($method+[Environment]::NewLine+'    private void RenderTools()')
-          Edit $f '        if (_home != null) _home.Visibility = home ? Visibility.Visible : Visibility.Collapsed;' ('        if (_home != null) _home.Visibility = home ? Visibility.Visible : Visibility.Collapsed;'+[Environment]::NewLine+'        UpdateLibraryTopInset();')
-          $f=Join-Path $p 'ModernShell.cs'
-          $s=[IO.File]::ReadAllText($f)
-          $pattern='                    if \(_library\?\.Content is StackPanel body\)\r?\n                        body\.Padding = new Thickness\(0, 79 \+ notices\.ActualHeight, 0, 24\);'
-          if(([regex]::Matches($s,$pattern)).Count -ne 1){throw 'Notice hook mismatch'}
-          [IO.File]::WriteAllText($f,[regex]::Replace($s,$pattern,'                    UpdateLibraryTopInset();'),$u)
-          $f=Join-Path $b 'src\MacSkin\MacSkin.csproj'
-          Edit $f '<Version>2.1.3</Version>' '<Version>2.1.4</Version>'
-          Edit $f '<PackageReleaseNotes>Show MacSkin updates in the main window and install through the host marketplace without opening the Plugins page.</PackageReleaseNotes>' '<PackageReleaseNotes>Extend the homepage artwork to the top edge, clear the floating toolbar and preserve the original feature card positions.</PackageReleaseNotes>'
-          $test=@'
-          using MacSkin.Chrome;
-          int n=0;
-          foreach (double width in new double[]{360,540,700,832,1024,1310,1920,2560})
-          foreach (double notice in new double[]{0,46,85,150})
-          {
-              var found=MacSkinHomeLayout.Measure(width,notice);
-              double oldHeight=Math.Clamp(width/3.15,224,320);
-              double oldCard=79+notice+Math.Max(114,oldHeight-106);
-              if (found.CardsTop!=oldCard) throw new Exception("Card moved");
-              if (found.TitleTop<64+notice+12 || found.TitleTop+78>found.CardsTop) throw new Exception("Title collision");
-              if (found.ArtworkHeight!=79+notice+oldHeight+20 || found.ArtworkHeight-found.CardsTop<120 ||
-                  found.ArtworkHeight>found.CardsTop+144 || found.FadeStart is <=0 or >=1) throw new Exception("Artwork overlap");
-              if (MacSkinHomeLayout.LibraryPadding(true,notice)!=0 || MacSkinHomeLayout.LibraryPadding(false,notice)!=79+notice)
-                  throw new Exception("Library padding outside home changed");
-              n++;
-          }
-          Console.WriteLine($"PASS: {n} widths / notice combinations; unchanged card Y, toolbar clearance and artwork overlap.");
-          
-          '@
-          $homeQa=Join-Path $b 'qa-home'
-          [IO.Directory]::CreateDirectory($homeQa)|Out-Null
-          [IO.File]::WriteAllText((Join-Path $homeQa 'Program.cs'),$test,$u)
-          [IO.File]::WriteAllText((Join-Path $homeQa 'HomeLayoutTests.csproj'),'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings></PropertyGroup><ItemGroup><Compile Include="../src/MacSkin/Chrome/MacSkinHomeLayout.cs" /></ItemGroup></Project>',$u)
+          $patchScript | python -B - $src
+          if($LASTEXITCODE -ne 0){throw 'Source patch verification failed'}
           $project=Join-Path $src 'src/MacSkin/MacSkin.csproj'
           $dotnet=(Get-Command dotnet).Source
           if (!(& $dotnet --list-sdks | Where-Object { $_ -match '^10\.0\.400 ' })) {
