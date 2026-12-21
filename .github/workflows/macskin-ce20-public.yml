@@ -367,6 +367,7 @@ jobs:
             '[]' | Set-Content -Encoding ascii (Join-Path $stateDir 'installed.json')
             & python tools/install_plugin.py --package $fixture
             if($LASTEXITCODE -ne 0){throw 'Fixture staging failed'}
+            [IO.File]::WriteAllText($project,$xml,$utf8) # Restore the candidate version expected by the local QA installer.
           } finally { Pop-Location }
       - name: Verify the update banner through the actual host window
         shell: powershell
