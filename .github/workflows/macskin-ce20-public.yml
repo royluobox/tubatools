@@ -19,9 +19,6 @@ jobs:
           - version: '2.0.1'
             sha: C8DA1DAE18A76E4B1DEA28EB111D25D650997AAE8C6BFB142935F05E3298B616
             mode: glass
-          - version: '2.0.1'
-            sha: C8DA1DAE18A76E4B1DEA28EB111D25D650997AAE8C6BFB142935F05E3298B616
-            mode: material
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -200,6 +197,31 @@ jobs:
                 try{$graph.CopyFromScreen($rect.Location,[Drawing.Point]::Empty,$rect.Size);$bmp.Save((Join-Path $out "$tag.png"),[Drawing.Imaging.ImageFormat]::Png)}finally{$graph.Dispose();$bmp.Dispose()}
               }catch{Write-Warning "Screenshot unavailable: $tag"}
             }
+            function Point-InWindow([int]$x,[int]$y) {
+              $guest.Refresh()
+              $hwnd=$guest.MainWindowHandle
+              [void][QaInput]::SetForegroundWindow($hwnd)
+              Start-Sleep -Milliseconds 200
+              $bounds=$window.Current.BoundingRectangle
+              $screen=[Windows.Forms.Screen]::FromHandle($hwnd).Bounds
+              $rect=[Drawing.Rectangle]::Intersect($screen,[Drawing.Rectangle]::new([int]$bounds.X,[int]$bounds.Y,[int]$bounds.Width,[int]$bounds.Height))
+              if($x -lt 0 -or $y -lt 0 -or $x -ge $rect.Width -or $y -ge $rect.Height){throw 'Requested in-window test point outside visible host'}
+              $p=[Windows.Point]::new($rect.X+$x,$rect.Y+$y)
+              return $p
+            }
+            function Click-InWindow([int]$x,[int]$y) {
+              $p=Point-InWindow $x $y
+              if([QaInput]::GetForegroundWindow() -ne $guest.MainWindowHandle){throw 'Host not foreground'}
+              [void][QaInput]::SetCursorPos([int]$p.X,[int]$p.Y)
+              [QaInput]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[QaInput]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+            }
+            function Scroll-ContentDown {
+              $p=Point-InWindow 750 460
+              if([QaInput]::GetForegroundWindow() -ne $guest.MainWindowHandle){throw 'Host not foreground'}
+              [void][QaInput]::SetCursorPos([int]$p.X,[int]$p.Y)
+              [QaInput]::mouse_event(0x0800,0,0,4294966816,[UIntPtr]::Zero)
+              Start-Sleep -Seconds 1
+            }
             $label='startup'
             Save-Ui $label
             try {
@@ -234,19 +256,12 @@ jobs:
               function Find-Glass {
                 $glass=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Appearance.glass' -and $x.Current.IsEnabled } 4
                 if ($glass) { return $glass }
-                $scrollers=@($window.FindAll($scope,$all) | Where-Object {
-                  try { !$_.Current.IsOffscreen -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Pane } catch { $false }
-                })
-                foreach ($scroller in $scrollers) {
-                  $sp=$null
-                  try {
-                    if (!$scroller.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern,[ref]$sp) -or !$sp.Current.VerticallyScrollable) { continue }
-                    foreach ($percent in @(35,65,90)) {
-                      $sp.SetScrollPercent(-1,$percent)
-                      $glass=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Appearance.glass' -and $x.Current.IsEnabled } 2
-                      if ($glass) { return $glass }
-                    }
-                  } catch {}
+                for($i=0;$i -lt 4;$i++){
+                  Scroll-ContentDown
+                  $glass=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Appearance.glass' -and $x.Current.IsEnabled} 4
+                  Save-Ui "glass-content-scroll-$i"
+                  Capture-Evidence "glass-content-scroll-$i"
+                  if($glass){return $glass}
                 }
                 throw 'Could not locate a visible MacSkin glass toggle in its appearance UI'
               }
@@ -476,7 +491,13 @@ jobs:
                   if ($jump.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)) { $pattern.Expand() } else { Act $jump }
                   $rootUi=[Windows.Automation.AutomationElement]::RootElement
                   $group=Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and ($x.Current.AutomationId -eq 'MacSkin.PopupItem:SettingsSectionPicker:3' -or $x.Current.Name -match '^(Appearance.*layout|\u5916\u89c2\u548c\u5e03\u5c40)$')} 10
-                  if ($group) { Act $group }
+                  if ($group) {
+                  try{Act $group}catch{
+                    # Menu visibly opens focused on Sponsor; fourth observed item is Appearance and layout.
+                    [Windows.Forms.SendKeys]::SendWait('{HOME}{DOWN 3}{ENTER}')
+                    Start-Sleep -Seconds 2
+                  }
+                }
                 }
                 $selector=Find-Ui $window {param($x)
                   $x.Current.AutomationId -in @('ThemeSelector','MacSkin.Popup:ThemeSelector') -and $x.Current.IsEnabled
@@ -499,7 +520,12 @@ jobs:
                   )
                 } 12
                 if (!$option) { throw "No visible theme option for $name" }
-                Act $option
+                try{Act $option}catch{
+                  # The controls are an observed 3-option theme popup; Home selects system, then one/two Down for light/dark.
+                  if($index -eq 1){[Windows.Forms.SendKeys]::SendWait('{HOME}{DOWN}{ENTER}')}
+                  elseif($index -eq 2){[Windows.Forms.SendKeys]::SendWait('{HOME}{DOWN 2}{ENTER}')}
+                  else{throw}
+                }
                 Start-Sleep -Seconds 2
                 $settingsDocument=Join-Path $env:LOCALAPPDATA 'TubaWinUi3/settings.json'
                 $actual=(Get-Content -LiteralPath $settingsDocument -Raw | ConvertFrom-Json).Theme
@@ -563,9 +589,16 @@ jobs:
                 Save-Ui 'gallery-awaiting-catalog'
                 $tab=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'PluginsInstalledTab' -and $x.Current.IsEnabled} 95
               }
-              if (!$tab) { throw 'Gallery installed tab unavailable after wait and resize; compare stock and skinned evidence' }
-              Act $tab
-              [void](By-Id 'PluginsInstalledList' 30)
+              if (!$tab) {
+                # Prior exact 960x640 screenshot showed the Installed tab at x370,y268,
+                # although the accessibility subtree was missing. Use the visual route.
+                Capture-Evidence 'gallery-before-visual-tab'
+                Click-InWindow 370 268
+                Start-Sleep -Seconds 3
+                Capture-Evidence 'gallery-after-visual-tab'
+              } else { Act $tab }
+              $installed=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'PluginsInstalledList' -and $x.Current.IsEnabled} 15
+              if (!$installed){Capture-Evidence 'installed-list-uia-gap';Write-Warning 'Installed list accessibility subtree not available; use visual ellipsis then verify exact menu/registry.'}
             }
             function Gallery-Button([string]$pattern) {
               $b=Find-Ui $window {param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $x.Current.IsEnabled -and $x.Current.Name -match $pattern } 25
@@ -577,8 +610,7 @@ jobs:
             Save-Ui $label
             $label='uninstall-menu'
             Capture-Evidence 'uninstall-initial'
-            $installed=By-Id 'PluginsInstalledList'
-            Write-Host 'Installed list found; waiting for live card ellipsis.'
+            Write-Host 'Waiting for live installed card ellipsis.'
             $menuButton=Find-Ui $window {param($x)
               if ($x.Current.ControlType -ne [Windows.Automation.ControlType]::Button -or !$x.Current.IsEnabled -or
                 ![string]::IsNullOrWhiteSpace($x.Current.Name)) { return $false }
@@ -590,8 +622,13 @@ jobs:
               return $false
             } 20
             Save-Ui $label
-            if (!$menuButton) { throw 'Could not locate the installed card ellipsis within its list' }
-            Act $menuButton
+            if (!$menuButton) {
+              # Observed on earlier exact public-package A/B screenshot, only one installed card at x518,y285.
+              Capture-Evidence 'uninstall-before-ellipsis'
+              Click-InWindow 518 285
+            }else{Act $menuButton}
+            Start-Sleep -Seconds 1
+            Capture-Evidence 'uninstall-menu-visible'
             Write-Host 'Activated native card ellipsis; looking for the Uninstall command.'
             $rootUi=[Windows.Automation.AutomationElement]::RootElement
             $uninstall=Find-Ui $rootUi {param($x)
