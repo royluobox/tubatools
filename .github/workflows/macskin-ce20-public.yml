@@ -1,4 +1,4 @@
-name: MacSkin homepage before-after screenshots
+name: MacSkin CE 2.0.1 public release regression
 'on':
   push:
     branches: [qa/macskin-ce20-public]
@@ -10,103 +10,52 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - version: '2.0.0'
-            sha: 1E0D65959657056ABCC678BFFBCB646062A0CDD22EF618F3D96CE4FBC4C26BB7
+          - version: '2.0.1'
+            sha: C8DA1DAE18A76E4B1DEA28EB111D25D650997AAE8C6BFB142935F05E3298B616
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - name: Build verified home-layout candidate and stage public baseline
-        shell: pwsh
+      - name: Stage the exact publicly released MacSkin 2.1.4
+        shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           $qa=Join-Path $env:RUNNER_TEMP 'macskin-source-qa'
           New-Item -ItemType Directory $qa | Out-Null
-          $published=Join-Path $qa 'published-2.1.3.nupkg'
-          $url='https://api.nuget.org/v3-flatcontainer/tubatools.macskin/2.1.3/tubatools.macskin.2.1.3.nupkg'
-          & curl.exe -fsSL --retry 2 --max-time 120 $url -o $published
-          if ($LASTEXITCODE -ne 0) { throw 'Public baseline download failed' }
-          $archive=[IO.Compression.ZipFile]::OpenRead($published)
-          try {
-            if (!$archive.GetEntry('.signature.p7s')) { throw 'Expected NuGet-signed public 2.1.3' }
-            $stream=$archive.GetEntry('plugin/MacSkin.dll').Open()
-            try { $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) } finally { $stream.Dispose() }
-            if ($hash -ne 'DB8DB665989382D1FB2219D0BFAA487084BE18B99B904DDBCC2D97531A01928F') { throw 'Public baseline runtime hash mismatch' }
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry('SOURCES.zip'),(Join-Path $qa 'SOURCES.zip'))
-          } finally { $archive.Dispose() }
-          $src=Join-Path $qa 'release'
-          Expand-Archive (Join-Path $qa 'SOURCES.zip') $src
-          $u=[Text.UTF8Encoding]::new($false)
-          $env:HERO_PATCH=@'
-          [["src/MacSkin/Chrome/ModernShell.cs","1225a7c5c72d0600d4e58454b3a0f1f122da89c05283871898cb06f1287c490f","6efb0487b8c0e5c23c4c9e409ca9a5f09b21a67a84f31161d6a1bae2d0d1900a",[[11484,11639,"ICAgICAgICAgICAgICAgICAgICBVcGRhdGVMaWJyYXJ5VG9wSW5zZXQoKTsNCg=="]]],["src/MacSkin/Chrome/ModernShell.Home.cs","102dbdd6a5135fc97c08b5afdb0f94e3ebad09ece79d796fced29f568ec12f7f","0a933076c722571b119f7600031ace53eaa5ef27c82c8362badb03da5066487b",[[497,497,"ICAgIHByaXZhdGUgQWN0aW9uPyBfZml0SG9tZUhlcm87DQo="],[2211,2272,"ICAgICAgICAgICAgTmFtZSA9ICJNYWNTa2luSG9tZUlsbHVzdHJhdGlvbiIsIEhlaWdodCA9IE1hY1NraW5Ib21lTGF5b3V0Lk1lYXN1cmUoMCwgMCkuQXJ0d29ya0hlaWdodCwNCg=="],[3016,3016,"ICAgICAgICB2YXIgZmFkZVN0YXJ0ID0gbmV3IEdyYWRpZW50U3RvcCB7IE9mZnNldCA9IDAuNzIsIENvbG9yID0gTWljcm9zb2Z0LlVJLkNvbG9ycy5UcmFuc3BhcmVudCB9Ow0K"],[3312,3410,"ICAgICAgICAgICAgICAgICAgICBmYWRlU3RhcnQsDQo="],[3585,3721,"ICAgICAgICB2YXIgaGVhZGVyID0gbmV3IEdyaWQgeyBOYW1lID0gIk1hY1NraW5Ib21lSW50cm8iLCBNYXJnaW4gPSBuZXcgVGhpY2tuZXNzKDI0LCBNYWNTa2luSG9tZUxheW91dC5NZWFzdXJlKDAsIDApLlRpdGxlVG9wLCBMaWJyYXJ5QWN0aW9uRW5kSW5zZXQsIDApLCBWZXJ0aWNhbEFsaWdubWVudCA9IFZlcnRpY2FsQWxpZ25tZW50LlRvcCB9Ow0K"],[4386,4386,"ICAgICAgICBBdXRvbWF0aW9uUHJvcGVydGllcy5TZXRBdXRvbWF0aW9uSWQoZ3JlZXRpbmcsICJNYWNTa2luLkhvbWUuR3JlZXRpbmciKTsNCiAgICAgICAgQXV0b21hdGlvblByb3BlcnRpZXMuU2V0QXV0b21hdGlvbklkKHRpdGxlLCAiTWFjU2tpbi5Ib21lLlRpdGxlIik7DQo="],[5627,5730,"ICAgICAgICB2YXIgY2FyZFJvdyA9IG5ldyBHcmlkIHsgTmFtZSA9ICJNYWNTa2luSG9tZUNhcmRSb3ciLCBNYXJnaW4gPSBuZXcgVGhpY2tuZXNzKDAsIE1hY1NraW5Ib21lTGF5b3V0Lk1lYXN1cmUoMCwgMCkuQ2FyZHNUb3AsIDAsIDQpIH07DQo="],[8267,8725,"ICAgICAgICB2b2lkIEZpdEhlcm8oZG91YmxlIHdpZHRoKQogICAgICAgIHsKICAgICAgICAgICAgdmFyIGxheW91dCA9IE1hY1NraW5Ib21lTGF5b3V0Lk1lYXN1cmUod2lkdGgsIF9ub3RpY2VIZWlnaHQpOwogICAgICAgICAgICBhcnR3b3JrLkhlaWdodCA9IHdhc2guSGVpZ2h0ID0gbGF5b3V0LkFydHdvcmtIZWlnaHQ7CiAgICAgICAgICAgIGZhZGVTdGFydC5PZmZzZXQgPSBsYXlvdXQuRmFkZVN0YXJ0OwogICAgICAgICAgICBoZWFkZXIuTWFyZ2luID0gbmV3IFRoaWNrbmVzcygyNCwgbGF5b3V0LlRpdGxlVG9wLCBMaWJyYXJ5QWN0aW9uRW5kSW5zZXQsIDApOwogICAgICAgICAgICBjYXJkUm93Lk1hcmdpbiA9IG5ldyBUaGlja25lc3MoMCwgbGF5b3V0LkNhcmRzVG9wLCAwLCA0KTsKICAgICAgICB9CiAgICAgICAgX2ZpdEhvbWVIZXJvID0gKCkgPT4gRml0SGVybyhoZXJvLkFjdHVhbFdpZHRoKTsKICAgICAgICBoZXJvLlNpemVDaGFuZ2VkICs9IChfLCBhcmdzKSA9PgogICAgICAgIHsKICAgICAgICAgICAgRml0SGVybyhhcmdzLk5ld1NpemUuV2lkdGgpOwogICAgICAgICAgICBoZXJvLkNsaXAgPSBuZXcgUmVjdGFuZ2xlR2VvbWV0cnkKICAgICAgICAgICAgewogICAgICAgICAgICAgICAgUmVjdCA9IG5ldyBXaW5kb3dzLkZvdW5kYXRpb24uUmVjdCgwLCAwLCBhcmdzLk5ld1NpemUuV2lkdGgsIGFyZ3MuTmV3U2l6ZS5IZWlnaHQpCiAgICAgICAgICAgIH07Cg=="]]],["src/MacSkin/Chrome/ModernShell.Library.cs","a7701d282d410819ce115403c376471c8ff1cad62791f35a41e3dea7ac920b32","9d558bacaea532989f317ad74b1a852b5d49c31aa7c9dad5efe6f60a9a81ccfb",[[1385,1477,"ICAgICAgICB2YXIgYm9keSA9IG5ldyBTdGFja1BhbmVsIHsgU3BhY2luZyA9IDIwLCBQYWRkaW5nID0gbmV3IFRoaWNrbmVzcygwLCBNYWNTa2luSG9tZUxheW91dC5MaWJyYXJ5VG9wSW5zZXQsIDAsIDI0KSB9Ow0K"],[18659,18659,"ICAgIHByaXZhdGUgdm9pZCBVcGRhdGVMaWJyYXJ5VG9wSW5zZXQoKQogICAgewogICAgICAgIGlmIChfbGlicmFyeT8uQ29udGVudCBpcyBTdGFja1BhbmVsIGJvZHkpCiAgICAgICAgewogICAgICAgICAgICBib29sIGhvbWUgPSBfaG9tZT8uVmlzaWJpbGl0eSA9PSBWaXNpYmlsaXR5LlZpc2libGU7CiAgICAgICAgICAgIHZhciBwYWRkaW5nID0gbmV3IFRoaWNrbmVzcygwLCBNYWNTa2luSG9tZUxheW91dC5MaWJyYXJ5UGFkZGluZyhob21lLCBfbm90aWNlSGVpZ2h0KSwgMCwgMjQpOwogICAgICAgICAgICBpZiAoYm9keS5QYWRkaW5nICE9IHBhZGRpbmcpIGJvZHkuUGFkZGluZyA9IHBhZGRpbmc7CiAgICAgICAgICAgIGlmIChob21lKSBfZml0SG9tZUhlcm8/Lkludm9rZSgpOwogICAgICAgIH0KICAgIH0KDQo="],[19885,19885,"ICAgICAgICBVcGRhdGVMaWJyYXJ5VG9wSW5zZXQoKTsNCg=="]]],["src/MacSkin/Chrome/MacSkinHomeLayout.cs","e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","d9396e64111ad2fe058ad7331580e33290b61de2ab3f7d1cd999109b726e8858",[[0,0,"bmFtZXNwYWNlIE1hY1NraW4uQ2hyb21lOwoKaW50ZXJuYWwgcmVhZG9ubHkgcmVjb3JkIHN0cnVjdCBNYWNTa2luSG9tZUxheW91dChkb3VibGUgVGl0bGVUb3AsIGRvdWJsZSBDYXJkc1RvcCwgZG91YmxlIEFydHdvcmtIZWlnaHQsIGRvdWJsZSBGYWRlU3RhcnQpCnsKICAgIGludGVybmFsIGNvbnN0IGRvdWJsZSBMaWJyYXJ5VG9wSW5zZXQgPSA3OTsKICAgIHByaXZhdGUgY29uc3QgZG91YmxlIFRvb2xiYXJIZWlnaHQgPSA2NDsKICAgIHByaXZhdGUgY29uc3QgZG91YmxlIFRpdGxlR2FwID0gMTQ7CiAgICBwcml2YXRlIGNvbnN0IGRvdWJsZSBBZGRpdGlvbmFsQXJ0d29ya0JvdHRvbSA9IDIwOwoKICAgIGludGVybmFsIHN0YXRpYyBkb3VibGUgTGlicmFyeVBhZGRpbmcoYm9vbCBob21lLCBkb3VibGUgbm90aWNlSGVpZ2h0KSA9PgogICAgICAgIGhvbWUgPyAwIDogTGlicmFyeVRvcEluc2V0ICsgTWF0aC5NYXgoMCwgbm90aWNlSGVpZ2h0KTsKCiAgICBpbnRlcm5hbCBzdGF0aWMgTWFjU2tpbkhvbWVMYXlvdXQgTWVhc3VyZShkb3VibGUgd2lkdGgsIGRvdWJsZSBub3RpY2VIZWlnaHQpCiAgICB7CiAgICAgICAgZG91YmxlIHJlc2VydmVkVG9wID0gTGlicmFyeVRvcEluc2V0ICsgTWF0aC5NYXgoMCwgbm90aWNlSGVpZ2h0KTsKICAgICAgICBkb3VibGUgcHJldmlvdXNIZWlnaHQgPSB3aWR0aCA+IDAgPyBNYXRoLkNsYW1wKHdpZHRoIC8gMy4xNSwgMjI0LCAzMjApIDogMjg1OwogICAgICAgIC8vIEtlZXAgdGhlIG9sZCB3aW5kb3ctcmVsYXRpdmUgY2FyZCBwb3NpdGlvbjsgb25seSB0aGUgYXJ0d29yayBleHRlbmRzIHVwd2FyZCBhbmQgc2xpZ2h0bHkgYmVsb3cgaXRzIG9sZCBlZGdlLgogICAgICAgIGRvdWJsZSBjYXJkVG9wID0gcmVzZXJ2ZWRUb3AgKyBNYXRoLk1heCgxMTQsIHByZXZpb3VzSGVpZ2h0IC0gMTA2KTsKICAgICAgICBkb3VibGUgYXJ0Qm90dG9tID0gcmVzZXJ2ZWRUb3AgKyBwcmV2aW91c0hlaWdodCArIEFkZGl0aW9uYWxBcnR3b3JrQm90dG9tOwogICAgICAgIGRvdWJsZSB0aXRsZVRvcCA9IFRvb2xiYXJIZWlnaHQgKyBNYXRoLk1heCgwLCBub3RpY2VIZWlnaHQpICsgVGl0bGVHYXA7CiAgICAgICAgcmV0dXJuIG5ldyh0aXRsZVRvcCwgY2FyZFRvcCwgYXJ0Qm90dG9tLCBNYXRoLkNsYW1wKChjYXJkVG9wIC0gMjIpIC8gYXJ0Qm90dG9tLCAwLjYwLCAwLjg1KSk7CiAgICB9Cn0K"]]],["src/MacSkin/MacSkin.csproj","b71a300af2882375d096917d6ef5d99c9ae11b470f1e3c2b6e3873cc655debe5","1a3304c339d2b2af4bf6971d1e4d498ad59bf46368eeedbd6a5de9d2e5e2e95e",[[629,659,"ICAgIDxWZXJzaW9uPjIuMS40PC9WZXJzaW9uPg0K"],[2712,2875,"ICAgIDxQYWNrYWdlUmVsZWFzZU5vdGVzPkV4dGVuZCB0aGUgaG9tZXBhZ2UgYXJ0d29yayB0byB0aGUgdG9wIGVkZ2UsIGNsZWFyIHRoZSBmbG9hdGluZyB0b29sYmFyIGFuZCBwcmVzZXJ2ZSB0aGUgb3JpZ2luYWwgZmVhdHVyZSBjYXJkIHBvc2l0aW9ucy48L1BhY2thZ2VSZWxlYXNlTm90ZXM+DQo="]]],["qa-home/Program.cs","e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","de39f68bf4ea0774da571fb03f4cf047fa8c96ff93c5a81ff6d90ee189e00a9f",[[0,0,"dXNpbmcgTWFjU2tpbi5DaHJvbWU7CmludCBuPTA7CmZvcmVhY2ggKGRvdWJsZSB3aWR0aCBpbiBuZXcgZG91YmxlW117MzYwLDU0MCw3MDAsODMyLDEwMjQsMTMxMCwxOTIwLDI1NjB9KQpmb3JlYWNoIChkb3VibGUgbm90aWNlIGluIG5ldyBkb3VibGVbXXswLDQ2LDg1LDE1MH0pCnsKICAgIHZhciBmb3VuZD1NYWNTa2luSG9tZUxheW91dC5NZWFzdXJlKHdpZHRoLG5vdGljZSk7CiAgICBkb3VibGUgb2xkSGVpZ2h0PU1hdGguQ2xhbXAod2lkdGgvMy4xNSwyMjQsMzIwKTsKICAgIGRvdWJsZSBvbGRDYXJkPTc5K25vdGljZStNYXRoLk1heCgxMTQsb2xkSGVpZ2h0LTEwNik7CiAgICBpZiAoZm91bmQuQ2FyZHNUb3AhPW9sZENhcmQpIHRocm93IG5ldyBFeGNlcHRpb24oIkNhcmQgbW92ZWQiKTsKICAgIGlmIChmb3VuZC5UaXRsZVRvcDw2NCtub3RpY2UrMTIgfHwgZm91bmQuVGl0bGVUb3ArNzg+Zm91bmQuQ2FyZHNUb3ApIHRocm93IG5ldyBFeGNlcHRpb24oIlRpdGxlIGNvbGxpc2lvbiIpOwogICAgaWYgKGZvdW5kLkFydHdvcmtIZWlnaHQhPTc5K25vdGljZStvbGRIZWlnaHQrMjAgfHwgZm91bmQuQXJ0d29ya0hlaWdodC1mb3VuZC5DYXJkc1RvcDwxMjAgfHwKICAgICAgICBmb3VuZC5BcnR3b3JrSGVpZ2h0PmZvdW5kLkNhcmRzVG9wKzE0NCB8fCBmb3VuZC5GYWRlU3RhcnQgaXMgPD0wIG9yID49MSkgdGhyb3cgbmV3IEV4Y2VwdGlvbigiQXJ0d29yayBvdmVybGFwIik7CiAgICBpZiAoTWFjU2tpbkhvbWVMYXlvdXQuTGlicmFyeVBhZGRpbmcodHJ1ZSxub3RpY2UpIT0wIHx8IE1hY1NraW5Ib21lTGF5b3V0LkxpYnJhcnlQYWRkaW5nKGZhbHNlLG5vdGljZSkhPTc5K25vdGljZSkKICAgICAgICB0aHJvdyBuZXcgRXhjZXB0aW9uKCJMaWJyYXJ5IHBhZGRpbmcgb3V0c2lkZSBob21lIGNoYW5nZWQiKTsKICAgIG4rKzsKfQpDb25zb2xlLldyaXRlTGluZSgkIlBBU1M6IHtufSB3aWR0aHMgLyBub3RpY2UgY29tYmluYXRpb25zOyB1bmNoYW5nZWQgY2FyZCBZLCB0b29sYmFyIGNsZWFyYW5jZSBhbmQgYXJ0d29yayBvdmVybGFwLiIpOwo="]]],["qa-home/HomeLayoutTests.csproj","e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","50e82bd51af9507cb6725f18e22c2d577c15ca02d6e49ce584b4de32ae4de4fe",[[0,0,"PFByb2plY3QgU2RrPSJNaWNyb3NvZnQuTkVULlNkayI+PFByb3BlcnR5R3JvdXA+PFRhcmdldEZyYW1ld29yaz5uZXQxMC4wPC9UYXJnZXRGcmFtZXdvcms+PE91dHB1dFR5cGU+RXhlPC9PdXRwdXRUeXBlPjxJbXBsaWNpdFVzaW5ncz5lbmFibGU8L0ltcGxpY2l0VXNpbmdzPjwvUHJvcGVydHlHcm91cD48SXRlbUdyb3VwPjxDb21waWxlIEluY2x1ZGU9Ii4uL3NyYy9NYWNTa2luL0Nocm9tZS9NYWNTa2luSG9tZUxheW91dC5jcyIgLz48L0l0ZW1Hcm91cD48L1Byb2plY3Q+"]]]]
-          '@
-          $patchScript=@'
-          import os,json,base64,hashlib,sys
-          from pathlib import Path
-          root=Path(sys.argv[1])
-          sha=lambda x:hashlib.sha256(x).hexdigest()
-          for name,before,after,ops in json.loads(os.environ['HERO_PATCH']):
-              p=root/name
-              old=p.read_bytes() if p.is_file() else b''
-              if sha(old)!=before: raise SystemExit(f'Baseline content mismatch: {name}')
-              result=bytearray()
-              pos=0
-              for start,end,contents in ops:
-                  result.extend(old[pos:start])
-                  result.extend(base64.b64decode(contents))
-                  pos=end
-              result.extend(old[pos:])
-              if sha(result)!=after: raise SystemExit(f'Candidate source mismatch: {name}')
-              p.parent.mkdir(parents=True,exist_ok=True)
-              p.write_bytes(result)
-          print('PASS: all patched source files match local candidate byte for byte')
-          '@
-          $patchScript | python -B - $src
-          if($LASTEXITCODE -ne 0){throw 'Source patch verification failed'}
-          $project=Join-Path $src 'src/MacSkin/MacSkin.csproj'
-          $dotnet=(Get-Command dotnet).Source
-          if (!(& $dotnet --list-sdks | Where-Object { $_ -match '^10\.0\.400 ' })) {
-            $bootstrap=Join-Path $qa 'dotnet-install.ps1'
-            & curl.exe -fsSL --retry 2 'https://dot.net/v1/dotnet-install.ps1' -o $bootstrap
-            if ($LASTEXITCODE -ne 0) { throw '.NET SDK installer download failed' }
-            $sdkdir=Join-Path $qa 'sdk'
-            & $bootstrap -Version '10.0.400' -InstallDir $sdkdir -NoPath
-            $dotnet=Join-Path $sdkdir 'dotnet.exe'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          function Fetch-Release([string]$version,[string]$expected,[string]$file,[string]$sources) {
+            & curl.exe -fsSL --retry 2 --max-time 120 "https://api.nuget.org/v3-flatcontainer/tubatools.macskin/$version/tubatools.macskin.$version.nupkg" -o $file
+            if ($LASTEXITCODE -ne 0) { throw "Public package download failed: $version" }
+            $z=[IO.Compression.ZipFile]::OpenRead($file)
+            try {
+              if (!$z.GetEntry('.signature.p7s')) { throw "Missing expected NuGet signature: $version" }
+              $stream=$z.GetEntry('plugin/MacSkin.dll').Open()
+              $sha=[Security.Cryptography.SHA256]::Create()
+              try { $actual=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') } finally { $stream.Dispose(); $sha.Dispose() }
+              if ($actual -ne $expected) { throw "Public runtime hash mismatch: $version $actual" }
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($z.GetEntry('SOURCES.zip'),$sources)
+              Write-Host "PASS: verified signed public package $version runtime SHA256 $actual; package SHA256 $((Get-FileHash $file).Hash)"
+            } finally { $z.Dispose() }
           }
+          $pkg=Join-Path $qa 'published.nupkg'
+          Fetch-Release '2.1.4' 'CC68D6308B71EA76C09A96D24FE18A0E5998945A25EE831BE101FEECA3A12BC4' $pkg (Join-Path $qa 'current-source.zip')
+          Fetch-Release '2.1.3' 'DB8DB665989382D1FB2219D0BFAA487084BE18B99B904DDBCC2D97531A01928F' (Join-Path $qa 'baseline.nupkg') (Join-Path $qa 'SOURCES.zip')
+          $src=Join-Path $qa 'release'
+          Expand-Archive (Join-Path $qa 'current-source.zip') $src
+          $stateDir=Join-Path $env:LOCALAPPDATA 'TubaWinUi3/Plugins'
+          if (Test-Path $stateDir) { throw 'Expected clean plugin state on ephemeral runner' }
+          New-Item -ItemType Directory $stateDir -Force | Out-Null
+          '[]' | Set-Content -Encoding ascii (Join-Path $stateDir 'installed.json')
+          '2.0.1' | Set-Content -Encoding ascii (Join-Path (Split-Path -Parent $stateDir) 'skipped_version.txt')
+          '{"SetupCompleted":"true","Theme":"light"}' | Set-Content -Encoding ascii (Join-Path (Split-Path -Parent $stateDir) 'settings.json')
           Push-Location $src
           try {
-            if ((& $dotnet --version | Select-Object -Last 1) -ne '10.0.400') {
-              '{"sdk":{"version":"10.0.400","rollForward":"disable"}}' | Set-Content -Encoding ascii 'global.json'
-            }
-            if ((& $dotnet --version | Select-Object -Last 1) -ne '10.0.400') { throw 'Incorrect SDK' }
-            & $dotnet run --project qa-home/HomeLayoutTests.csproj -c Release
-            if($LASTEXITCODE -ne 0){throw 'Home layout checks failed'}
-            $art=Join-Path $qa 'built'
-            & $dotnet pack $project -c Release -o $art
-            if ($LASTEXITCODE -ne 0) { throw 'Candidate pack failed' }
-            $candidate=Join-Path $art 'Tubatools.MacSkin.2.1.4.nupkg'
-            & $dotnet run --project tools/PackageAudit/PackageAudit.csproj -c Release -- $candidate
-            if ($LASTEXITCODE -ne 0) { throw 'Candidate package audit failed' }
-            $z=[IO.Compression.ZipFile]::OpenRead($candidate)
-            try{
-              $s=$z.GetEntry('plugin/MacSkin.dll').Open()
-              try{$actual=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($s))}finally{$s.Dispose()}
-            }finally{$z.Dispose()}
-            if($actual -ne 'CC68D6308B71EA76C09A96D24FE18A0E5998945A25EE831BE101FEECA3A12BC4'){throw "Candidate binary differs from local build: $actual"}
-            Write-Host "PASS: exact 2.1.4 compiled DLL matches local candidate: $actual"
-            $stateDir=Join-Path $env:LOCALAPPDATA 'TubaWinUi3/Plugins'
-            if(Test-Path $stateDir){throw 'Expected clean plugin state on ephemeral runner'}
-            New-Item -ItemType Directory $stateDir | Out-Null
-            '[]'|Set-Content -Encoding ascii (Join-Path $stateDir 'installed.json')
-            '2.0.0' | Set-Content -Encoding ascii (Join-Path (Split-Path -Parent $stateDir) 'skipped_version.txt')
-            '{"SetupCompleted":"true","Theme":"light"}' | Set-Content -Encoding ascii (Join-Path (Split-Path -Parent $stateDir) 'settings.json')
-            $candidateXml=[IO.File]::ReadAllText($project)
-            try {
-              [IO.File]::WriteAllText($project,$candidateXml.Replace('<Version>2.1.4</Version>','<Version>2.1.3</Version>'),$u)
-              & python tools/install_plugin.py --package $published
-              if($LASTEXITCODE -ne 0){throw 'Public baseline install failed'}
-            } finally {[IO.File]::WriteAllText($project,$candidateXml,$u)}
+            & python tools/install_plugin.py --package $pkg
+            if ($LASTEXITCODE -ne 0) { throw 'Public package local installation failed' }
           } finally { Pop-Location }
-      - name: Measure and capture the real homepage
+          $dll=Join-Path $stateDir 'tubatools.macskin/2.1.4/plugin/MacSkin.dll'
+          if ((Get-FileHash $dll).Hash -ne 'CC68D6308B71EA76C09A96D24FE18A0E5998945A25EE831BE101FEECA3A12BC4') { throw 'Installed public package runtime differs' }
+          Write-Host 'PASS: exact released 2.1.4 installed in clean runner profile.'
+      - name: Verify the candidate shell and live board navigation
         shell: powershell
         env:
           QA_VERSION: ${{ matrix.version }}
@@ -193,96 +142,277 @@ jobs:
               }
               Write-Warning "Supplemental snapshot unavailable after UIA refresh: $label"
             }
-            
-            
-            Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class HomeCapture { [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h,int x,int y,int w,int z,bool repaint); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h); }'
-            Add-Type -TypeDefinition ' using System; using System.Drawing; public static class HomePixelCheck { static bool Ink(Color c){ return c.A>200 && c.R<115 && c.G<124 && c.B<135 && (c.R*3+c.G*6+c.B)<1120; } public static string Compare(string before,string after,int cardX,int cardY,int toolbar,int width,int height) { using(var b=new Bitmap(before))using(var a=new Bitmap(after)){ if(b.Width!=width||a.Width!=width||b.Height!=height||a.Height!=height)throw new Exception("Screenshot sizes differ"); const int rx=92,ry=59;int left=cardX+13,top=cardY+31; bool[,] old=new bool[rx,ry], next=new bool[rx+4,ry+172]; int baseInk=0; for(int x=0;x<rx;x++)for(int y=0;y<ry;y++)if(old[x,y]=Ink(b.GetPixel(left+x,top+y)))baseInk++; if(baseInk<100)throw new Exception("Baseline card icon/text mask missing"); for(int x=0;x<rx+4;x++)for(int y=0;y<ry+172;y++)next[x,y]=Ink(a.GetPixel(left+x-2,top+y-86)); double best=-1; int bx=0,by=0; for(int dx=-2;dx<=2;dx++)for(int dy=-86;dy<=86;dy++){ int testInk=0,both=0; for(int x=0;x<rx;x++)for(int y=0;y<ry;y++)if(next[x+dx+2,y+dy+86]){testInk++;if(old[x,y])both++;} double score=2.0*both/(baseInk+testInk); if(score>best){best=score;bx=dx;by=dy;} } if(best<0.68||Math.Abs(by)>3)throw new Exception(String.Format("Card pixel comparison failed at {0}: score={1:F3}, dx={2}, dy={3}",width,best,bx,by)); int first=-1, group=0, count=0, gap=12; for(int y=toolbar+10;y<cardY-24;y++){ int row=0; for(int x=cardX;x<cardX+176;x++)if(Ink(a.GetPixel(x,y)))row++; if(row>=9){if(first<0)first=y;if(gap>=4)group++;gap=0;count++;} else gap++; } if(first<0||group<2||count<13||first-toolbar<16)throw new Exception("Greeting and title were not visually separated below the toolbar."); return String.Format("PASS actual pixels {0}x{1}: card dx={2}, dy={3}, match={4:F3}; title area starts {5}px below toolbar",width,height,bx,by,best,first-toolbar); } } }' -ReferencedAssemblies System.Drawing
-            function Snapshot-Home([string]$phase,[int]$width,[int]$height) {
-              $guest.Refresh()
-              $hwnd=$guest.MainWindowHandle
-              if (![HomeCapture]::MoveWindow($hwnd,18,18,$width,$height,$true)) { throw "Cannot size app window" }
-              [void][HomeCapture]::SetForegroundWindow($hwnd)
-              Start-Sleep -Seconds 3
-              $script:window=[Windows.Automation.AutomationElement]::FromHandle($hwnd)
-              if ([HomeCapture]::GetForegroundWindow() -ne $hwnd) { throw "Foreground is not the isolated test window" }
-              $modal=Find-Ui $window {param($x) $x.Current.Name -match '^\u8df3\u8fc7\u8bbe\u7f6e$|^Skip setup$'} 1
-              if($modal){Act $modal;Start-Sleep -Seconds 2; $script:window=[Windows.Automation.AutomationElement]::FromHandle($hwnd)}
-              $btn=By-Id 'MacSkin.Home.Edit' 22
-              $first=Find-Ui $window {param($x) $x.Current.AutomationId -like 'MacSkin.Home.Card:*' -and $x.Current.IsEnabled} 25
-              if(!$first -and $phase -eq 'before'){
-                Act (By-Id 'MacSkin.Navigation:favorites' 10)
-                Start-Sleep -Seconds 1
-                Act (By-Id 'MacSkin.Navigation:all' 10)
-                Start-Sleep -Seconds 3
-                $script:window=[Windows.Automation.AutomationElement]::FromHandle($hwnd)
-                $first=Find-Ui $window {param($x) $x.Current.AutomationId -like 'MacSkin.Home.Card:*'} 20
-              }
-              $win=$window.Current.BoundingRectangle
-              if([Math]::Abs($win.Width-$width) -gt 12 -or [Math]::Abs($win.Height-$height) -gt 12){throw "Host window size did not match target: $win"}
-              Write-Host "Capture bounds x=$($win.X) y=$($win.Y) w=$($win.Width) h=$($win.Height)"
-              $bitmap=[Drawing.Bitmap]::new([int]$win.Width,[int]$win.Height,[Drawing.Imaging.PixelFormat]::Format32bppArgb)
-              $graphics=[Drawing.Graphics]::FromImage($bitmap)
-              try {
-                 $graphics.CopyFromScreen([int]$win.X,[int]$win.Y,0,0,$bitmap.Size)
-                 $bitmap.Save((Join-Path $out ("$phase-$width.png")),[Drawing.Imaging.ImageFormat]::Png)
-              } finally { $graphics.Dispose();$bitmap.Dispose() }
-              if(!$first -and $phase -eq 'before'){throw 'Baseline homepage card could not calibrate screenshot'}
-              if(!$first){Write-Host 'Candidate card skipped by UI Automation; validating the actual screenshot pixels.'; return [pscustomobject]@{Phase=$phase;Width=$win.Width;Height=$win.Height;Dpi=[HomeCapture]::GetDpiForWindow($hwnd)}}
-              $card=$first.Current.BoundingRectangle
-              $toolbarBottom=$btn.Current.BoundingRectangle.Bottom-$win.Y
-              $title=Find-Ui $window {param($x) ($x.Current.AutomationId -eq 'MacSkin.Home.Title' -or $x.Current.Name -match '^\u56fe\u5427\u5de5\u5177\u7bb1$') -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::Text} 4
-              $greet=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Home.Greeting'} 4
-              $titleY=if($title){$title.Current.BoundingRectangle.Top-$win.Y}else{$null}
-              $greetY=if($greet){$greet.Current.BoundingRectangle.Top-$win.Y}else{$null}
-              $result=[pscustomobject]@{Phase=$phase;Width=$win.Width;Height=$win.Height;Dpi=[HomeCapture]::GetDpiForWindow($hwnd);CardId=$first.Current.AutomationId;CardX=$card.Left-$win.X;CardY=$card.Top-$win.Y;ToolbarBottom=$toolbarBottom;TitleY=$titleY;GreetingY=$greetY}
-              $json=$result|ConvertTo-Json -Compress
-              $json|Set-Content -Encoding UTF8 -LiteralPath (Join-Path $out "$phase-$width.json")
-              Write-Host $json
-              if ($phase -eq 'after' -and ($null -eq $titleY -or $null -eq $greetY -or $greetY-$toolbarBottom -lt 12 -or $titleY -lt $greetY)) {throw 'Greeting/title clearance not verified'}
-              return $result
-            }
-            $label='baseline-home'
+            $label='startup'
+            Save-Ui $label
             try {
-              [void](By-Id 'MacSkin.Navigation:appearance' 55)
-              Act (By-Id 'MacSkin.Navigation:all' 15)
-              $before=@{}
-              foreach($size in @(@(820,610),@(960,640))) {$before[$size[0]]=Snapshot-Home 'before' $size[0] $size[1]}
-              [void]$guest.CloseMainWindow()
-              if(!$guest.WaitForExit(15000)){throw 'Baseline did not close cleanly'}
-              $qa=Join-Path $env:RUNNER_TEMP 'macskin-source-qa'
-              $src=Join-Path $qa 'release'
-              & python (Join-Path $src 'tools/install_plugin.py') --package (Join-Path $qa 'built/Tubatools.MacSkin.2.1.4.nupkg')
-              if($LASTEXITCODE -ne 0){throw '2.1.4 staging failed'}
-              $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
-              $window=$null
-              for($j=0;$j -lt 60;$j++){
-                $guest.Refresh()
-                if($guest.HasExited){throw '2.1.4 test window exited'}
-                if($guest.MainWindowHandle -ne 0){
-                  try{$e=[Windows.Automation.AutomationElement]::FromHandle($guest.MainWindowHandle);if($e -and !$e.Current.IsOffscreen){$window=$e;break}}catch{}
+            $label='candidate-shell'
+            [void](By-Id 'MacSkin.Navigation:appearance' 55)
+            Save-Ui $label
+            $widget=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Navigation:computer' -and $x.Current.IsEnabled} 8
+            if ($env:QA_VERSION -eq '2.0.1') {
+              if (!$widget) { throw 'Candidate active but native widget route not found' }
+              Act $widget
+              $label='widget-board'
+              [void](By-Id 'ComputerTitle' 30)
+              $add=By-Id 'Add' 18
+              Save-Ui $label
+              Write-Host 'PASS: candidate navigated from the MacSkin sidebar to the real CE 2.0.1 board.'
+              Write-Host 'Board entry verified; new widget mutation/material paths require follow-up checks.'
+            } else {
+              if ($widget) { throw 'CE 1.9.3 unexpectedly has a widget navigation button' }
+              Write-Host 'PASS: candidate is active on CE 1.9.3 and the widget route is not added.'
+            }
+            $label='hardware'
+            Act (By-Id 'MacSkin.Navigation:hardware' 20)
+            Start-Sleep -Seconds 2
+            Save-Ui $label
+            if ($guest.HasExited) { throw 'Host exited during candidate navigation' }
+            $label='candidate-home'
+            Act (By-Id 'MacSkin.Navigation:all')
+            Save-Ui $label
+            $label='candidate-restart'
+            function Stop-Guest {
+              if (!$guest.HasExited) {
+                [void]$guest.CloseMainWindow()
+                if (!$guest.WaitForExit(12000)) { throw 'Host did not exit normally' }
+              }
+              if ($guest.ExitCode -ne 0) { throw "Host exited with code $($guest.ExitCode)" }
+            }
+            function Find-Main($proc) {
+              for ($i=0; $i -lt 75; $i++) {
+                $proc.Refresh()
+                if ($proc.HasExited) { throw "Host exited while starting: $($proc.ExitCode)" }
+                if ($proc.MainWindowHandle -ne 0) {
+                  $el=[Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+                  if ($el -and $el.Current.ProcessId -eq $proc.Id -and !$el.Current.IsOffscreen) { return $el }
                 }
                 Start-Sleep -Seconds 1
               }
-              if(!$window){throw '2.1.4 window missing'}
-              [void](By-Id 'MacSkin.Navigation:appearance' 55)
-              Act (By-Id 'MacSkin.Navigation:favorites' 15)
-              Start-Sleep -Seconds 1
-              Act (By-Id 'MacSkin.Navigation:all' 15)
-              Start-Sleep -Seconds 3
-              $label='candidate-home'
-              foreach($size in @(@(820,610),@(960,640))) {
-                $measure=Snapshot-Home 'after' $size[0] $size[1]
-                $prior=$before[$size[0]]
-                if($measure.Dpi -ne $prior.Dpi){throw "DPI mismatch at $($size[0])"}
-                if($measure.CardId -and ($measure.CardId -ne $prior.CardId -or [Math]::Abs($measure.CardY-$prior.CardY) -gt 3)){throw "Recognized card moved at $($size[0])"}
-                Write-Host ([HomePixelCheck]::Compare((Join-Path $out ("before-"+$size[0]+".png")),(Join-Path $out ("after-"+$size[0]+".png")),[int]$prior.CardX,[int]$prior.CardY,[int]$prior.ToolbarBottom,[int]$prior.Width,[int]$prior.Height))
+              throw 'No visible host window after restart'
+            }
+            Stop-Guest
+            $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+            $window=Find-Main $guest
+            [void](By-Id 'MacSkin.Navigation:appearance' 60)
+            Save-Ui $label
+            Write-Host 'PASS: candidate remained active after a normal restart.'
+          
+            $label='installed-gallery'
+            $state=Join-Path $env:LOCALAPPDATA 'TubaWinUi3/Plugins/installed.json'
+            function Plugin-State {
+              $registry=(Get-Content -LiteralPath $state -Raw | ConvertFrom-Json)
+              @($registry | Where-Object Id -eq 'Tubatools.MacSkin') | Select-Object -First 1
+            }
+            function Wait-PluginState([string]$mode) {
+              for ($i=0;$i -lt 25;$i++) {
+                try {
+                  $p=Plugin-State
+                  if ($mode -eq 'removed' -and !$p) { return }
+                  if ($p -and $p.Version -eq '2.1.4' -and (($mode -eq 'enabled') -eq $p.Enabled)) { return }
+                } catch {}
+                Start-Sleep -Seconds 1
               }
-              Act (By-Id 'MacSkin.Navigation:hardware' 20)
-              $crashes=@(Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$started;Id=1000,1001,1026} -ErrorAction SilentlyContinue |
-                Where-Object { $_.Message -match '(?i)TubaWinUi3\.exe|MacSkin\.dll' })
-              if($crashes.Count){throw 'Matching host crash in Application log'}
-              Write-Host 'PASS: two actual window widths; unchanged card rows; greeting/title clear of toolbar; host navigation still works.'
-            } finally { Save-Ui ($label + '-final') }
+              throw "Plugin registry did not reach state $mode"
+            }
+            function Open-Installed {
+              $nav=Find-Ui $window { param($x) $x.Current.AutomationId -in @('MacSkin.Navigation:plugins','CommunityNavItem') -and $x.Current.IsEnabled } 25
+              if (!$nav) { throw 'Plugin navigation unavailable' }
+              Act $nav
+              Act (By-Id 'PluginsInstalledTab' 45)
+              [void](By-Id 'PluginsInstalledList' 25)
+            }
+            function Gallery-Button([string]$pattern) {
+              $b=Find-Ui $window {param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $x.Current.IsEnabled -and $x.Current.Name -match $pattern } 25
+              if (!$b) { throw "Installed plugin action not found: $pattern" }
+              return $b
+            }
+            Open-Installed
+            Wait-PluginState 'enabled'
+            Save-Ui $label
+            $label='disabled'
+            Act (Gallery-Button '^(Disable|Turn off|\u505c\u7528|\u7981\u7528)$')
+            Wait-PluginState 'disabled'
+            Stop-Guest
+            $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+            $window=Find-Main $guest
+            [void](By-Id 'CommunityNavItem' 60)
+            if (Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Navigation:appearance'} 5) { throw 'Skin still active after disabling and restarting' }
+            Save-Ui $label
+            Write-Host 'PASS: disabling in the installed plugin gallery returns the stock shell after restart.'
+          
+            $label='enabled-again'
+            Open-Installed
+            Act (Gallery-Button '^(Enable|Turn on|\u542f\u7528)$')
+            Wait-PluginState 'enabled'
+            Stop-Guest
+            $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+            $window=Find-Main $guest
+            [void](By-Id 'MacSkin.Navigation:appearance' 60)
+            Save-Ui $label
+            Write-Host 'PASS: re-enabling in the gallery restores MacSkin after restart.'
+            $label='tab-switcher'
+            $navIssue=$null
+            try {
+              Act (By-Id 'MacSkin.Navigation:all')
+              Act (By-Id 'MacSkin.TabSwitcher')
+              Act (By-Id 'MacSkin.Tab.New')
+              [void](By-Id 'MacSkin.Navigation:hardware' 25)
+              Act (By-Id 'MacSkin.Navigation:hardware')
+              Act (By-Id 'MacSkin.TabSwitcher')
+              [void](By-Id 'MacSkin.Tab.Select:0')
+              [void](By-Id 'MacSkin.Tab.Select:1')
+              Save-Ui $label
+              Act (By-Id 'MacSkin.Tab.Select:0')
+              if ($guest.HasExited) { throw 'Host exited switching tabs' }
+              Write-Host 'PASS: two tabs can be opened and switched after navigation.'
+            } catch {
+              $navIssue=$_.Exception.Message
+              Save-Ui ($label + '-failure')
+            }
+          
+            $appearanceIssue=$null
+            $label='theme-settings'
+            try {
+              Act (By-Id 'MacSkin.Navigation:settings')
+              $selector=Find-Ui $window {param($x)
+                $x.Current.AutomationId -in @('ThemeSelector','MacSkin.Popup:ThemeSelector') -and $x.Current.IsEnabled
+              } 18
+              if (!$selector) {
+                $jump=Find-Ui $window {param($x) $x.Current.AutomationId -in @('SettingsSectionPicker','MacSkin.Popup:SettingsSectionPicker') -or ($x.Current.ControlType -eq [Windows.Automation.ControlType]::ComboBox -and $x.Current.Name -match 'Filter|Group|Category|\u5206\u7ec4')} 4
+                if ($jump) {
+                  $pattern=$null
+                  if ($jump.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)) { $pattern.Expand() } else { Act $jump }
+                  $rootUi=[Windows.Automation.AutomationElement]::RootElement
+                  $group=Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and ($x.Current.AutomationId -eq 'MacSkin.PopupItem:SettingsSectionPicker:3' -or $x.Current.Name -match '^(Appearance.*layout|\u5916\u89c2\u548c\u5e03\u5c40)$')} 10
+                  if ($group) { Act $group }
+                }
+                $selector=Find-Ui $window {param($x)
+                  $x.Current.AutomationId -in @('ThemeSelector','MacSkin.Popup:ThemeSelector') -and $x.Current.IsEnabled
+                } 8
+              }
+              if (!$selector) { throw 'Could not locate the visible theme selector' }
+              function Select-Theme([string]$name,[int]$index,[string]$pattern) {
+                $combo=Find-Ui $window {param($x)
+                  $x.Current.AutomationId -in @('ThemeSelector','MacSkin.Popup:ThemeSelector') -and $x.Current.IsEnabled
+                } 15
+                if (!$combo) { throw "No theme selector for $name" }
+                $expand=$null
+                if ($combo.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$expand)) { $expand.Expand() }
+                else { Act $combo }
+                $desktop=[Windows.Automation.AutomationElement]::RootElement
+                $option=Find-Ui $desktop {param($x)
+                  $x.Current.ProcessId -eq $guest.Id -and $x.Current.IsEnabled -and (
+                    $x.Current.AutomationId -eq "MacSkin.PopupItem:ThemeSelector:$index" -or
+                    ($x.Current.ControlType -in @([Windows.Automation.ControlType]::ListItem,[Windows.Automation.ControlType]::MenuItem) -and $x.Current.Name -match $pattern)
+                  )
+                } 12
+                if (!$option) { throw "No visible theme option for $name" }
+                Act $option
+                Start-Sleep -Seconds 2
+                $settingsDocument=Join-Path $env:LOCALAPPDATA 'TubaWinUi3/settings.json'
+                $actual=(Get-Content -LiteralPath $settingsDocument -Raw | ConvertFrom-Json).Theme
+                if ($actual -ne $name) { throw "Theme selection $name not persisted: $actual" }
+                [void](By-Id 'MacSkin.Navigation:hardware' 18)
+                Save-Ui ("theme-" + $name)
+                Write-Host "PASS: theme $name persisted and the MacSkin shell remained active."
+              }
+              Select-Theme 'light' 1 '^(Light|\u6d45\u8272)$'
+              Select-Theme 'dark' 2 '^(Dark|\u6df1\u8272)$'
+              $transform=$null
+              $original=$window.Current.BoundingRectangle
+              if (!$window.TryGetCurrentPattern([Windows.Automation.TransformPattern]::Pattern,[ref]$transform) -or !$transform.Current.CanResize) {
+                throw 'Runner/window does not expose UIA resize'
+              }
+              $requestedWidth=[Math]::Max(900,[int]$original.Width-160)
+              $requestedHeight=[Math]::Max(650,[int]$original.Height-100)
+              $transform.Resize($requestedWidth,$requestedHeight)
+              Start-Sleep -Seconds 2
+              $changed=$window.Current.BoundingRectangle
+              if ([Math]::Abs($changed.Width-$original.Width) -lt 40 -and [Math]::Abs($changed.Height-$original.Height) -lt 40) { throw 'Window dimensions did not materially change' }
+              Act (By-Id 'MacSkin.Navigation:hardware' 18)
+              Save-Ui 'resized-hardware'
+              $transform.Resize($original.Width,$original.Height)
+              Write-Host "PASS: resized from $($original.Width)x$($original.Height) to $($changed.Width)x$($changed.Height) and hardware remained reachable."
+            } catch {
+              $appearanceIssue=$_.Exception.Message
+              Save-Ui 'theme-or-resize-failure'
+              Write-Warning ("Theme/resize coverage pending: " + $appearanceIssue)
+            }
+            $label='library-search'
+            $searchIssue=$null
+            try {
+              Act (By-Id 'MacSkin.Navigation:all')
+              $search=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkinLibrarySearch' -and $x.Current.IsEnabled } 15
+              if (!$search) { throw 'MacSkin tool library search box not visible' }
+              $value=$null
+              if (!$search.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value)) { throw 'Library search is not editable through UIA' }
+              $value.SetValue('macskin-regression-no-match-q7kx2441')
+              $empty=Find-Ui $window {param($x) $x.Current.Name -match '\u627e\u4e0d\u5230\u5339\u914d\u7684\u5de5\u5177|No matching tools' } 12
+              if (!$empty) { throw 'Nonmatching query did not produce the known empty state' }
+              $value.SetValue('')
+              Start-Sleep -Seconds 1
+              if (Find-Ui $window {param($x) $x.Current.Name -match '\u627e\u4e0d\u5230\u5339\u914d\u7684\u5de5\u5177|No matching tools' } 3) {
+                throw 'Empty state remained after clearing the query'
+              }
+              Act (By-Id 'MacSkin.Navigation:builtin')
+              Save-Ui $label
+              Write-Host 'PASS: real library query filters to the known empty state, clears, and built-in tools are reachable.'
+            } catch { $searchIssue=$_.Exception.Message; Save-Ui 'library-search-failure'; Write-Warning $searchIssue }
+            $label='uninstall-menu'
+            Open-Installed
+            $installed=By-Id 'PluginsInstalledList'
+            Write-Host 'Installed list found; waiting for live card ellipsis.'
+            $menuButton=Find-Ui $window {param($x)
+              if ($x.Current.ControlType -ne [Windows.Automation.ControlType]::Button -or !$x.Current.IsEnabled -or
+                ![string]::IsNullOrWhiteSpace($x.Current.Name)) { return $false }
+              $anc=$x
+              for ($depth=0; $depth -lt 20 -and $anc; $depth++) {
+                if ($anc.Current.AutomationId -eq 'PluginsInstalledList') { return $true }
+                $anc=[Windows.Automation.TreeWalker]::RawViewWalker.GetParent($anc)
+              }
+              return $false
+            } 20
+            Save-Ui $label
+            if (!$menuButton) { throw 'Could not locate the installed card ellipsis within its list' }
+            Act $menuButton
+            Write-Host 'Activated native card ellipsis; looking for the Uninstall command.'
+            $rootUi=[Windows.Automation.AutomationElement]::RootElement
+            $uninstall=Find-Ui $rootUi {param($x)
+              $x.Current.ProcessId -eq $guest.Id -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::MenuItem -and
+                $x.Current.IsEnabled -and $x.Current.Name -match '^(Uninstall|\u5378\u8f7d)$'
+            } 12
+            if (!$uninstall) { throw 'Uninstall option was not available in the installed card menu' }
+            Act $uninstall
+            Write-Host 'Invoked the Uninstall command; checking persisted plugin state.'
+            Wait-PluginState 'removed'
+            Stop-Guest
+            $label='uninstalled-stock'
+            $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+            $window=Find-Main $guest
+            [void](By-Id 'CommunityNavItem' 60)
+            if (Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Navigation:appearance'} 5) { throw 'Skin still active after uninstall and restart' }
+            Save-Ui $label
+            Write-Host 'PASS: native Uninstall removes the candidate and restart returns to the stock shell.'
+          
+            $label='rollback'
+            Stop-Guest
+            $staged=Join-Path $env:RUNNER_TEMP 'macskin-source-qa'
+            $old=Join-Path $staged 'baseline.nupkg'
+            if (!(Test-Path $old)) { throw 'Verified public rollback package missing' }
+            $oldSrc=Join-Path $staged 'baseline-source'
+            Expand-Archive (Join-Path $staged 'SOURCES.zip') $oldSrc
+            & python (Join-Path $oldSrc 'tools/install_plugin.py') --package $old
+            if ($LASTEXITCODE -ne 0 -or (Plugin-State).Version -ne '2.1.3') { throw 'Could not stage signed public rollback version' }
+            $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+            $window=Find-Main $guest
+            [void](By-Id 'MacSkin.Navigation:appearance' 60)
+            [void](By-Id 'MacSkin.Navigation:computer' 20)
+            Save-Ui $label
+            Write-Host 'PASS: signed public 2.1.3 is active after candidate uninstall and rollback.'
+            if ($navIssue) { throw "Tab smoke not confirmed: $navIssue" }
+            if ($appearanceIssue) { throw "Theme/resize smoke not confirmed: $appearanceIssue" }
+            if ($searchIssue) { throw "Library search smoke not confirmed: $searchIssue" }
+          } finally { Save-Ui ($label + '-final') }
           } finally {
             try {
               Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$started; Level=2} -ErrorAction SilentlyContinue |
@@ -295,9 +425,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: macskin-home-comparison-${{ matrix.version }}
+          name: macskin-public-214-${{ matrix.version }}
           path: ${{ runner.temp }}/macskin-candidate-evidence
           retention-days: 3
           if-no-files-found: warn
-
-
