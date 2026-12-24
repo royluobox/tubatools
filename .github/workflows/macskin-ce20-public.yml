@@ -12,7 +12,10 @@ jobs:
         include:
           - version: '2.0.1'
             sha: C8DA1DAE18A76E4B1DEA28EB111D25D650997AAE8C6BFB142935F05E3298B616
-            mode: shell
+            mode: ab-skin
+          - version: '2.0.1'
+            sha: C8DA1DAE18A76E4B1DEA28EB111D25D650997AAE8C6BFB142935F05E3298B616
+            mode: ab-stock
           - version: '2.0.1'
             sha: C8DA1DAE18A76E4B1DEA28EB111D25D650997AAE8C6BFB142935F05E3298B616
             mode: widgets
@@ -21,6 +24,8 @@ jobs:
     steps:
       - name: Stage the exact publicly released MacSkin 2.1.4
         shell: powershell
+        env:
+          QA_MODE: ${{ matrix.mode }}
         run: |
           $ErrorActionPreference = 'Stop'
           $qa=Join-Path $env:RUNNER_TEMP 'macskin-source-qa'
@@ -59,6 +64,16 @@ jobs:
           $dll=Join-Path $stateDir 'tubatools.macskin/2.1.4/plugin/MacSkin.dll'
           if ((Get-FileHash $dll).Hash -ne 'CC68D6308B71EA76C09A96D24FE18A0E5998945A25EE831BE101FEECA3A12BC4') { throw 'Installed public package runtime differs' }
           Write-Host 'PASS: exact released 2.1.4 installed in clean runner profile.'
+          if ($env:QA_MODE -eq 'ab-stock') {
+            # Stock A/B fixture only: do not claim this as gallery disable coverage.
+            $registry=Join-Path $stateDir 'installed.json'
+            $items=@(Get-Content -LiteralPath $registry -Raw|ConvertFrom-Json)
+            $record=$items|Where-Object Id -eq 'Tubatools.MacSkin'
+            if (!$record) { throw 'Missing installed skin fixture' }
+            $record.Enabled=$false
+            ConvertTo-Json -InputObject $items -Depth 30 | Set-Content -Encoding UTF8 $registry
+            Write-Host 'A/B stock control: same installed package, disabled in disposable profile before launch.'
+          }
       - name: Verify the candidate shell and live board navigation
         shell: powershell
         env:
@@ -150,6 +165,73 @@ jobs:
             $label='startup'
             Save-Ui $label
             try {
+            if ($env:QA_MODE -like 'ab-*') {
+              $isSkin=$env:QA_MODE -eq 'ab-skin'
+              if ($isSkin) { [void](By-Id 'MacSkin.Navigation:appearance' 60) }
+              else {
+                [void](By-Id 'CommunityNavItem' 60)
+                if (Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Navigation:appearance'} 3) { throw 'Stock control accidentally activated skin' }
+              }
+              Add-Type -AssemblyName System.Windows.Forms
+              Add-Type @'
+          using System; using System.Runtime.InteropServices;
+          public static class QaForeground {
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+          }
+          '@
+              $transform=$null
+              if ($window.TryGetCurrentPattern([Windows.Automation.TransformPattern]::Pattern,[ref]$transform) -and $transform.Current.CanResize) { $transform.Resize(960,640) }
+              function Capture([string]$tag) {
+                Save-Ui $tag
+                $guest.Refresh()
+                $hwnd=$guest.MainWindowHandle
+                [void][QaForeground]::SetForegroundWindow($hwnd)
+                Start-Sleep -Milliseconds 500
+                $fg=[QaForeground]::GetForegroundWindow()
+                if ($fg -ne $hwnd) { Write-Warning "Foreground check failed; no screenshot for $tag"; return }
+                $bounds=$window.Current.BoundingRectangle
+                $screen=[Windows.Forms.Screen]::FromHandle($hwnd).Bounds
+                $rect=[Drawing.Rectangle]::Intersect($screen,[Drawing.Rectangle]::new([int]$bounds.X,[int]$bounds.Y,[int]$bounds.Width,[int]$bounds.Height))
+                if ($rect.Width -lt 100 -or $rect.Height -lt 100) { Write-Warning "Window not visible: $tag"; return }
+                $bmp=New-Object Drawing.Bitmap($rect.Width,$rect.Height)
+                $g=[Drawing.Graphics]::FromImage($bmp)
+                try {$g.CopyFromScreen($rect.Location,[Drawing.Point]::Empty,$rect.Size);$bmp.Save((Join-Path $out "$tag.png"),[Drawing.Imaging.ImageFormat]::Png)}
+                finally {$g.Dispose();$bmp.Dispose()}
+                $details=@($window.FindAll($scope,$all)|ForEach-Object {try {if ($_.Current.AutomationId -or $_.Current.Name) {'{0} | {1} | {2} | enabled={3} | offscreen={4} | bounds={5}' -f $_.Current.ControlType.ProgrammaticName,$_.Current.AutomationId,$_.Current.Name,$_.Current.IsEnabled,$_.Current.IsOffscreen,$_.Current.BoundingRectangle}} catch {}})
+                $details|Set-Content -Encoding UTF8 (Join-Path $out "$tag-detail.txt")
+              }
+              $label='ab-home'
+              Capture $label
+              $label='ab-gallery'
+              if ($isSkin) { Act (By-Id 'MacSkin.Navigation:plugins') } else { Act (By-Id 'CommunityNavItem') }
+              Start-Sleep -Seconds 12
+              Capture "$label-12s"
+              $tab=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'PluginsInstalledTab' -and $x.Current.IsEnabled} 70
+              Capture "$label-final"
+              if ($tab) {
+                Write-Host 'PASS: visible enabled installed gallery tab'
+                Act $tab
+                Start-Sleep -Seconds 3
+                Capture 'ab-installed'
+                $list=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'PluginsInstalledList'} 15
+                Write-Host "Visible installed gallery list: $([bool]$list)"
+              } else { Write-Warning 'InstalledTab still not reachable after first 82 seconds' }
+              $label='ab-settings'
+              if ($isSkin) { Act (By-Id 'MacSkin.Navigation:settings') }
+              else {
+                $settingNav=Find-Ui $window {param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::ListItem -and ($x.Current.Name -match '^Settings$|^\u8bbe\u7f6e$' -or $x.Current.AutomationId -match 'SettingsItem')} 10
+                if ($settingNav) { Act $settingNav } else { Write-Warning 'Stock Settings selector not reachable' }
+              }
+              Start-Sleep -Seconds 5
+              Capture $label
+              if ($isSkin) {
+                Act (By-Id 'MacSkin.Navigation:all')
+                Start-Sleep -Seconds 3
+                Capture 'ab-home-return'
+              }
+              return
+            }
             $label='candidate-shell'
             [void](By-Id 'MacSkin.Navigation:appearance' 55)
             Save-Ui $label
@@ -199,6 +281,9 @@ jobs:
                 if ((Setting 'Computer.WidgetGuide.Seen') -notmatch '^(true|1)$') { throw 'Guide completion not persisted' }
                 Write-Host 'PASS: four-page guide completed and persisted.'
                 function Open-Picker {
+                  $scroll=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'Scroller'} 5
+                  $sp=$null
+                  if ($scroll -and $scroll.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern,[ref]$sp) -and $sp.Current.VerticallyScrollable) { $sp.SetScrollPercent(-1,0); Start-Sleep -Seconds 1 }
                   Act (By-Id 'Add' 20)
                   [void](Dialog-Id 'Search')
                   [void](Dialog-Id 'Choices')
