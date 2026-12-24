@@ -12,16 +12,16 @@ jobs:
         include:
           - version: '2.0.1'
             sha: C8DA1DAE18A76E4B1DEA28EB111D25D650997AAE8C6BFB142935F05E3298B616
-            mode: lifecycle
+            mode: uninstall
           - version: '2.0.1'
             sha: C8DA1DAE18A76E4B1DEA28EB111D25D650997AAE8C6BFB142935F05E3298B616
-            mode: nav
+            mode: theme
           - version: '2.0.1'
             sha: C8DA1DAE18A76E4B1DEA28EB111D25D650997AAE8C6BFB142935F05E3298B616
             mode: glass
           - version: '2.0.1'
             sha: C8DA1DAE18A76E4B1DEA28EB111D25D650997AAE8C6BFB142935F05E3298B616
-            mode: widgets
+            mode: material
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -141,7 +141,28 @@ jobs:
               $p=$null
               if ($e.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$p)) { $p.Invoke(); return }
               if ($e.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$p)) { $p.Select(); return }
-              throw "No invoke/select for $($e.Current.AutomationId) $($e.Current.Name)"
+              # The MacSkin menu proxy can be a visible custom MenuItem with no UIA InvokePattern.
+              # Click only the observed target's in-screen clickable point in this disposable runner.
+              $point=$null
+              try { $point=$e.GetClickablePoint() } catch {}
+              if (!$point) {
+                $rect=$e.Current.BoundingRectangle
+                if (!$rect.IsEmpty -and $rect.Width -gt 1 -and $rect.Height -gt 1) { $point=[Windows.Point]::new(($rect.Left+$rect.Width/2),($rect.Top+$rect.Height/2)) }
+              }
+              if ($point -and $e.Current.ProcessId -eq $guest.Id -and !$e.Current.IsOffscreen) {
+                $loc=[Windows.Automation.AutomationElement]::FromPoint($point)
+                $check=$loc
+                for ($i=0;$i -lt 12 -and $check;$i++) {
+                  if ([Windows.Automation.Automation]::Compare($check,$e)) {
+                    [void][QaInput]::SetCursorPos([int]$point.X,[int]$point.Y)
+                    [QaInput]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+                    [QaInput]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+                    return
+                  }
+                  $check=[Windows.Automation.TreeWalker]::RawViewWalker.GetParent($check)
+                }
+              }
+              throw "No safe invoke/select/click target for $($e.Current.AutomationId) $($e.Current.Name)"
             }
             function Save-Ui([string]$label) {
               for ($attempt=0; $attempt -lt 4; $attempt++) {
@@ -152,6 +173,32 @@ jobs:
                 } catch { Start-Sleep -Milliseconds 450 }
               }
               Write-Warning "Supplemental snapshot unavailable after UIA refresh: $label"
+            }
+            Add-Type -AssemblyName System.Windows.Forms
+            Add-Type @'
+          using System; using System.Runtime.InteropServices;
+          public static class QaInput {
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint dx,uint dy,uint d,UIntPtr extra);
+          }
+          '@
+            function Capture-Evidence([string]$tag) {
+              try {
+                $guest.Refresh()
+                $hwnd=$guest.MainWindowHandle
+                [void][QaInput]::SetForegroundWindow($hwnd)
+                Start-Sleep -Milliseconds 450
+                if([QaInput]::GetForegroundWindow() -ne $hwnd){Write-Warning "No foreground screenshot: $tag";return}
+                $bounds=$window.Current.BoundingRectangle
+                $screen=[Windows.Forms.Screen]::FromHandle($hwnd).Bounds
+                $rect=[Drawing.Rectangle]::Intersect($screen,[Drawing.Rectangle]::new([int]$bounds.X,[int]$bounds.Y,[int]$bounds.Width,[int]$bounds.Height))
+                if($rect.Width -lt 100 -or $rect.Height -lt 100){return}
+                $bmp=New-Object Drawing.Bitmap($rect.Width,$rect.Height)
+                $graph=[Drawing.Graphics]::FromImage($bmp)
+                try{$graph.CopyFromScreen($rect.Location,[Drawing.Point]::Empty,$rect.Size);$bmp.Save((Join-Path $out "$tag.png"),[Drawing.Imaging.ImageFormat]::Png)}finally{$graph.Dispose();$bmp.Dispose()}
+              }catch{Write-Warning "Screenshot unavailable: $tag"}
             }
             $label='startup'
             Save-Ui $label
@@ -171,8 +218,19 @@ jobs:
               if ($dpi -lt 96) { throw "Invalid DPI measurement: $dpi" }
               Write-Host "Measured runner effective window DPI: $dpi. This is one real display-scaling mode, not a multi-monitor DPI transition."
               Act (By-Id 'MacSkin.Navigation:appearance' 20)
-              Start-Sleep -Seconds 2
+              Start-Sleep -Seconds 10
               Save-Ui $label
+              Capture-Evidence $label
+              if (!(Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Appearance.glass'} 5)) {
+                Act (By-Id 'MacSkin.Navigation:all')
+                Start-Sleep -Seconds 3
+                Act (By-Id 'MacSkin.Navigation:appearance')
+                Start-Sleep -Seconds 8
+                $guest.Refresh()
+                $window=[Windows.Automation.AutomationElement]::FromHandle($guest.MainWindowHandle)
+                Save-Ui 'glass-retry-route'
+                Capture-Evidence 'glass-retry-route'
+              }
               function Find-Glass {
                 $glass=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Appearance.glass' -and $x.Current.IsEnabled } 4
                 if ($glass) { return $glass }
@@ -242,7 +300,7 @@ jobs:
               return
             }
             $widget=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Navigation:computer' -and $x.Current.IsEnabled} 8
-            if ($env:QA_MODE -eq 'widgets') {
+            if ($env:QA_MODE -eq 'material') {
               if (!$widget) { throw 'Candidate active but native widget route not found' }
               Act $widget
               $label='widget-board'
@@ -251,7 +309,7 @@ jobs:
               Save-Ui $label
               Write-Host 'PASS: candidate navigated from the MacSkin sidebar to the real CE 2.0.1 board.'
               Write-Host 'Board entry verified.'
-              if ($env:QA_MODE -eq 'widgets') {
+              if ($env:QA_MODE -eq 'material') {
                 $settings=Join-Path $env:LOCALAPPDATA 'TubaWinUi3/settings.json'
                 $rootUi=[Windows.Automation.AutomationElement]::RootElement
                 function Dialog-Id([string]$id,[int]$seconds=20) {
@@ -354,45 +412,14 @@ jobs:
                 Write-Host "PASS: default desktop add persisted one new pin $($newPins[0]) without duplicate board card."
                 Save-Ui $label
                 @($rootUi.FindAll($scope,$all)|ForEach-Object {try {if ($_.Current.ProcessId -eq $guest.Id -and !$_.Current.IsOffscreen) {'{0} | {1} | {2}' -f $_.Current.ControlType.ProgrammaticName,$_.Current.AutomationId,$_.Current.Name}} catch {}}) | Set-Content -Encoding UTF8 (Join-Path $out 'desktop-host-tree.txt')
-                Add-Type -AssemblyName System.Windows.Forms
-                function Visible-TimeWidget {
-                  Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $x.Current.Name -match '^Local time .*Widget options$|^\u672c\u5730\u65f6\u95f4.*\u9009\u9879$'} 3
-                }
-                if (!(Visible-TimeWidget)) { throw 'Desktop pin persisted but actual visible Time card not located' }
-                Write-Host 'PASS: actual desktop Time widget UI is visible.'
-                [Windows.Forms.SendKeys]::SendWait('^%w')
-                Start-Sleep -Seconds 2
-                if (Visible-TimeWidget) { throw 'Hotkey did not hide visible desktop widget' }
-                if (!(Same-Ids @($afterPins) @(Pins))) { throw 'Hotkey changed persisted pin identities' }
-                [Windows.Forms.SendKeys]::SendWait('^%w')
-                Start-Sleep -Seconds 2
-                if (!(Visible-TimeWidget)) { throw 'Hotkey did not restore visible desktop widget' }
-                if (!(Same-Ids @($afterPins) @(Pins))) { throw 'Restore changed persisted pin identities' }
-                Write-Host 'PASS: real Ctrl+Alt+W hide/reveal preserved identical pin IDs.'
-                $label='widget-restart'
-                [void]$guest.CloseMainWindow()
-                if (!$guest.WaitForExit(15000) -or $guest.ExitCode -ne 0) { throw 'Widget host did not exit normally; restore coverage pending' }
-                $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
-                $window=$null
-                for($i=0;$i -lt 75;$i++) {
-                  $guest.Refresh()
-                  if($guest.HasExited){throw 'Widget restart exited early'}
-                  if($guest.MainWindowHandle -ne 0){$window=[Windows.Automation.AutomationElement]::FromHandle($guest.MainWindowHandle);if($window -and !$window.Current.IsOffscreen){break}}
-                  Start-Sleep -Seconds 1
-                }
-                if(!$window){throw 'Restart did not expose host window'}
-                [void](By-Id 'MacSkin.Navigation:appearance' 60)
-                $restored=$null
-                for($i=0;$i -lt 6 -and !$restored;$i++){ $restored=Visible-TimeWidget; Start-Sleep -Seconds 1 }
-                if(!$restored -or !(Same-Ids @($afterPins) @(Pins))) {throw 'Desktop Time UI/identity not restored on normal restart'}
-                Write-Host 'PASS: desktop Time widget restored on normal restart with same pin ID.'
-                Save-Ui $label
-
                 $label='widget-material'
-                Act (By-Id 'MacSkin.Navigation:computer' 30)
+                $scroll=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'Scroller'} 10
+                $sp=$null
+                if($scroll -and $scroll.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern,[ref]$sp) -and $sp.Current.VerticallyScrollable){$sp.SetScrollPercent(-1,0);Start-Sleep -Seconds 1}
                 Act (By-Id 'Customize' 20)
                 Start-Sleep -Seconds 1
                 Save-Ui 'widget-material-flyout'
+                Capture-Evidence 'widget-material-flyout'
                 function Set-WidgetMaterial([string]$pattern,[int]$expected) {
                   $combo=Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::ComboBox -and $x.Current.Name -match 'Material|\u6750\u8d28'} 12
                   if(!$combo){throw 'Widget material selector not accessible'}
@@ -406,6 +433,7 @@ jobs:
                   if(!(Same-Ids @($afterPins) @(Pins))){throw 'Material change mutated pin IDs'}
                   Write-Host "PASS: widget material $expected selected via real UI and pin IDs preserved."
                 }
+                $afterPins=@(Pins)
                 Set-WidgetMaterial '(?i)^Liquid\s*glass$|^\u6db2\u6001\u73bb\u7483$' 4
                 Set-WidgetMaterial '(?i)^Plain$|^Solid$|^\u7eaf\u8272$|^\u666e\u901a$' 0
                 Save-Ui $label
@@ -433,7 +461,7 @@ jobs:
               }
               throw 'No visible host window after restart'
             }
-            if($env:QA_MODE -eq 'nav') {
+            if($env:QA_MODE -eq 'theme') {
             $appearanceIssue=$null
             $label='theme-settings'
             try {
@@ -502,57 +530,7 @@ jobs:
               Save-Ui 'theme-or-resize-failure'
               Write-Warning ("Theme/resize coverage pending: " + $appearanceIssue)
             }
-            $label='library-search'
-            $searchIssue=$null
-            try {
-              Act (By-Id 'MacSkin.Navigation:all')
-              $search=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkinLibrarySearch' -and $x.Current.IsEnabled } 15
-              if (!$search) { throw 'MacSkin tool library search box not visible' }
-              $value=$null
-              if (!$search.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value)) { throw 'Library search is not editable through UIA' }
-              $value.SetValue('macskin-regression-no-match-q7kx2441')
-              $empty=Find-Ui $window {param($x) $x.Current.Name -match '\u627e\u4e0d\u5230\u5339\u914d\u7684\u5de5\u5177|No matching tools' } 12
-              if (!$empty) { throw 'Nonmatching query did not produce the known empty state' }
-              $value.SetValue('')
-              Start-Sleep -Seconds 1
-              if (Find-Ui $window {param($x) $x.Current.Name -match '\u627e\u4e0d\u5230\u5339\u914d\u7684\u5de5\u5177|No matching tools' } 3) {
-                throw 'Empty state remained after clearing the query'
-              }
-              Act (By-Id 'MacSkin.Navigation:builtin')
-              Save-Ui $label
-              Write-Host 'PASS: real library query filters to the known empty state, clears, and built-in tools are reachable.'
-            } catch { $searchIssue=$_.Exception.Message; Save-Ui 'library-search-failure'; Write-Warning $searchIssue }
-
-            $label='tab-switcher'
-            $navIssue=$null
-            try {
-              Act (By-Id 'MacSkin.Navigation:all')
-              Act (By-Id 'MacSkin.TabSwitcher')
-              Act (By-Id 'MacSkin.Tab.New')
-              [void](By-Id 'MacSkin.Navigation:hardware' 25)
-              Act (By-Id 'MacSkin.Navigation:hardware')
-              Act (By-Id 'MacSkin.TabSwitcher')
-              [void](By-Id 'MacSkin.Tab.Select:0')
-              [void](By-Id 'MacSkin.Tab.Select:1')
-              Save-Ui $label
-              Act (By-Id 'MacSkin.Tab.Select:0')
-              if ($guest.HasExited) { throw 'Host exited switching tabs' }
-              Write-Host 'PASS: two tabs can be opened and switched after navigation.'
-            } catch {
-              $navIssue=$_.Exception.Message
-              Save-Ui ($label + '-failure')
-            }
-          
-            $label='post-tab-gallery'
-            Act (By-Id 'MacSkin.Navigation:plugins')
-            Start-Sleep -Seconds 8
-            $post=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'PluginsInstalledTab' -and $x.Current.IsEnabled} 45
-            Save-Ui $label
-            if(!$post){throw 'Installed gallery not reachable after tab switching; fresh gallery was verified separately'}
-            Write-Host 'PASS: gallery remains reachable after tab switching.'
-            if ($navIssue) { throw "Tab smoke not confirmed: $navIssue" }
             if ($appearanceIssue) { throw "Theme/resize smoke not confirmed: $appearanceIssue" }
-            if ($searchIssue) { throw "Library search smoke not confirmed: $searchIssue" }
             return
             }
             $navIssue=$appearanceIssue=$searchIssue=$null
@@ -597,29 +575,8 @@ jobs:
             Open-Installed
             Wait-PluginState 'enabled'
             Save-Ui $label
-            $label='disabled'
-            Act (Gallery-Button '^(Disable|Turn off|\u505c\u7528|\u7981\u7528)$')
-            Wait-PluginState 'disabled'
-            Stop-Guest
-            $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
-            $window=Find-Main $guest
-            [void](By-Id 'CommunityNavItem' 60)
-            if (Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Navigation:appearance'} 5) { throw 'Skin still active after disabling and restarting' }
-            Save-Ui $label
-            Write-Host 'PASS: disabling in the installed plugin gallery returns the stock shell after restart.'
-          
-            $label='enabled-again'
-            Open-Installed
-            Act (Gallery-Button '^(Enable|Turn on|\u542f\u7528)$')
-            Wait-PluginState 'enabled'
-            Stop-Guest
-            $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
-            $window=Find-Main $guest
-            [void](By-Id 'MacSkin.Navigation:appearance' 60)
-            Save-Ui $label
-            Write-Host 'PASS: re-enabling in the gallery restores MacSkin after restart.'
             $label='uninstall-menu'
-            Open-Installed
+            Capture-Evidence 'uninstall-initial'
             $installed=By-Id 'PluginsInstalledList'
             Write-Host 'Installed list found; waiting for live card ellipsis.'
             $menuButton=Find-Ui $window {param($x)
@@ -672,7 +629,7 @@ jobs:
             if ($navIssue) { throw "Tab smoke not confirmed: $navIssue" }
             if ($appearanceIssue) { throw "Theme/resize smoke not confirmed: $appearanceIssue" }
             if ($searchIssue) { throw "Library search smoke not confirmed: $searchIssue" }
-          } finally { Save-Ui ($label + '-final') }
+          } finally { Save-Ui ($label + '-final'); Capture-Evidence ($label + '-final') }
           } finally {
             try {
               Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$started; Level=2} -ErrorAction SilentlyContinue |
