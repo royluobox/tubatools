@@ -12,6 +12,10 @@ jobs:
         include:
           - version: '2.0.1'
             sha: C8DA1DAE18A76E4B1DEA28EB111D25D650997AAE8C6BFB142935F05E3298B616
+            mode: shell
+          - version: '2.0.1'
+            sha: C8DA1DAE18A76E4B1DEA28EB111D25D650997AAE8C6BFB142935F05E3298B616
+            mode: widgets
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -60,6 +64,7 @@ jobs:
         env:
           QA_VERSION: ${{ matrix.version }}
           QA_SHA: ${{ matrix.sha }}
+          QA_MODE: ${{ matrix.mode }}
         run: |
           $ErrorActionPreference = 'Stop'
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -157,7 +162,110 @@ jobs:
               $add=By-Id 'Add' 18
               Save-Ui $label
               Write-Host 'PASS: candidate navigated from the MacSkin sidebar to the real CE 2.0.1 board.'
-              Write-Host 'Board entry verified; new widget mutation/material paths require follow-up checks.'
+              Write-Host 'Board entry verified.'
+              if ($env:QA_MODE -eq 'widgets') {
+                $settings=Join-Path $env:LOCALAPPDATA 'TubaWinUi3/settings.json'
+                $rootUi=[Windows.Automation.AutomationElement]::RootElement
+                function Dialog-Id([string]$id,[int]$seconds=20) {
+                  $v=Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and $x.Current.AutomationId -eq $id -and $x.Current.IsEnabled} $seconds
+                  if (!$v) { throw "Active dialog control missing: $id" }
+                  return $v
+                }
+                function Setting([string]$key) {
+                  try { return (Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json).$key } catch { return $null }
+                }
+                function BoardIds {
+                  $raw=Setting 'Computer.Widgets'
+                  if ($raw) { foreach ($e in (ConvertFrom-Json -InputObject $raw)) { if ($e.Id) { [string]$e.Id } } }
+                }
+                function Pins {
+                  $raw=Setting 'Computer.Pins'
+                  if ($raw) { foreach ($e in (ConvertFrom-Json -InputObject $raw)) { [string]$e } }
+                }
+                function Same-Ids($a,$b) {
+                  return @($a).Count -eq @($b).Count -and @($a|Where-Object {$_ -notin $b}).Count -eq 0
+                }
+                $label='widget-guide'
+                $guide=Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and $x.Current.AutomationId -eq 'GuidePageNumber'} 4
+                if (!$guide) { Act (By-Id 'WidgetGuideButton' 20) }
+                for ($page=1;$page -le 4;$page++) {
+                  $indicator=Dialog-Id 'GuidePageNumber'
+                  Write-Host "Guide page $page indicator: $($indicator.Current.Name)"
+                  Save-Ui "guide-$page"
+                  Act (Dialog-Id 'PrimaryButton' 10)
+                  Start-Sleep -Seconds 1
+                }
+                if (Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and $x.Current.AutomationId -eq 'GuidePageNumber'} 3) { throw 'Guide did not close after four pages' }
+                if ((Setting 'Computer.WidgetGuide.Seen') -notmatch '^(true|1)$') { throw 'Guide completion not persisted' }
+                Write-Host 'PASS: four-page guide completed and persisted.'
+                function Open-Picker {
+                  Act (By-Id 'Add' 20)
+                  [void](Dialog-Id 'Search')
+                  [void](Dialog-Id 'Choices')
+                  [void](Dialog-Id 'Category')
+                  Save-Ui 'picker-open'
+                }
+                function Select-Time {
+                  $search=Dialog-Id 'Search'
+                  $v=$null
+                  if (!$search.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$v)) { throw 'Widget picker search not editable' }
+                  $v.SetValue('qa-impossible-widget-q8p214')
+                  Start-Sleep -Milliseconds 600
+                  $empty=Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and $x.Current.AutomationId -eq 'Empty' -and !$x.Current.IsOffscreen} 5
+                  if (!$empty) { throw 'Widget picker no-match state not visible' }
+                  $v.SetValue('Time')
+                  $item=Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and $x.Current.Name -match '^Local time$|^\u672c\u5730\u65f6\u95f4$' -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::ListItem} 12
+                  if (!$item) { throw 'Time widget search returned no matching list item' }
+                  Act $item
+                  Start-Sleep -Seconds 1
+                  $preview=Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and $x.Current.AutomationId -eq 'PreviewNote' -and $x.Current.Name -match '\d+\s*\u00d7\s*\d+'} 6
+                  if (!$preview) { throw 'Widget preview size note not verified' }
+                  Save-Ui 'picker-time-preview'
+                  Write-Host 'PASS: picker search, no-match state, visible Time preview with dimensions.'
+                }
+                $before=@(BoardIds)
+                $beforePins=@(Pins)
+                $label='widget-board-add'
+                Open-Picker
+                Select-Time
+                Act (Dialog-Id 'SecondaryButton')
+                Start-Sleep -Seconds 3
+                $after=@(BoardIds)
+                if ($before.Count -eq 0) {
+                  if (@($after | Where-Object {$_ -eq 'Time'}).Count -ne 1) { throw 'Time board addition not persisted' }
+                  $before=@($after | Where-Object {$_ -ne 'Time'})
+                  if ($before.Count -lt 1) { throw 'Stock board identity not established' }
+                }
+                $new=@($after|Where-Object {$_ -notin $before})
+                if ($new.Count -ne 1 -or $new[0] -notmatch '^Time(~|$)' -or !(Same-Ids @($beforePins) @(Pins))) { throw 'Board-only addition changed unexpected identities' }
+                Write-Host "PASS: board-only add persisted $($new[0]) without desktop pin."
+                Save-Ui $label
+                $scroll=By-Id 'Scroller' 12
+                $sp=$null
+                if ($scroll.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern,[ref]$sp) -and $sp.Current.VerticallyScrollable) { $sp.SetScrollPercent(-1,100); Start-Sleep -Seconds 1 }
+                $options=Find-Ui $window {param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $x.Current.Name -match '^Local time .*Widget options$|^\u672c\u5730\u65f6\u95f4.*\u9009\u9879$'} 15
+                if (!$options) { throw 'New board card options not visible' }
+                Act $options
+                $remove=Find-Ui $rootUi {param($x) $x.Current.ProcessId -eq $guest.Id -and $x.Current.ControlType -eq [Windows.Automation.ControlType]::MenuItem -and $x.Current.Name -match '(?i)^(Remove|Delete)\b|^\u5220\u9664|^\u79fb\u9664'} 10
+                if (!$remove) { throw 'Remove card menu missing' }
+                Act $remove
+                Start-Sleep -Seconds 3
+                if (!(Same-Ids @($before) @(BoardIds))) { throw 'Board removal failed to restore identities' }
+                Write-Host 'PASS: board-only card removed, original board restored.'
+                $label='widget-desktop-add'
+                Open-Picker
+                Select-Time
+                Act (Dialog-Id 'PrimaryButton')
+                Start-Sleep -Seconds 4
+                $afterPins=@(Pins)
+                $newPins=@($afterPins|Where-Object {$_ -notin $beforePins})
+                if ($newPins.Count -ne 1 -or $newPins[0] -notmatch '^Time(~|$)' -or !(Same-Ids @($before) @(BoardIds))) { throw 'Desktop-only addition did not preserve board identities' }
+                Write-Host "PASS: default desktop add persisted one new pin $($newPins[0]) without duplicate board card."
+                Save-Ui $label
+                @($rootUi.FindAll($scope,$all)|ForEach-Object {try {if ($_.Current.ProcessId -eq $guest.Id -and !$_.Current.IsOffscreen) {'{0} | {1} | {2}' -f $_.Current.ControlType.ProgrammaticName,$_.Current.AutomationId,$_.Current.Name}} catch {}}) | Set-Content -Encoding UTF8 (Join-Path $out 'desktop-host-tree.txt')
+                return
+              }
+
             } else {
               if ($widget) { throw 'CE 1.9.3 unexpectedly has a widget navigation button' }
               Write-Host 'PASS: candidate is active on CE 1.9.3 and the widget route is not added.'
@@ -197,59 +305,6 @@ jobs:
             Save-Ui $label
             Write-Host 'PASS: candidate remained active after a normal restart.'
           
-            $label='installed-gallery'
-            $state=Join-Path $env:LOCALAPPDATA 'TubaWinUi3/Plugins/installed.json'
-            function Plugin-State {
-              $registry=(Get-Content -LiteralPath $state -Raw | ConvertFrom-Json)
-              @($registry | Where-Object Id -eq 'Tubatools.MacSkin') | Select-Object -First 1
-            }
-            function Wait-PluginState([string]$mode) {
-              for ($i=0;$i -lt 25;$i++) {
-                try {
-                  $p=Plugin-State
-                  if ($mode -eq 'removed' -and !$p) { return }
-                  if ($p -and $p.Version -eq '2.1.4' -and (($mode -eq 'enabled') -eq $p.Enabled)) { return }
-                } catch {}
-                Start-Sleep -Seconds 1
-              }
-              throw "Plugin registry did not reach state $mode"
-            }
-            function Open-Installed {
-              $nav=Find-Ui $window { param($x) $x.Current.AutomationId -in @('MacSkin.Navigation:plugins','CommunityNavItem') -and $x.Current.IsEnabled } 25
-              if (!$nav) { throw 'Plugin navigation unavailable' }
-              Act $nav
-              Act (By-Id 'PluginsInstalledTab' 45)
-              [void](By-Id 'PluginsInstalledList' 25)
-            }
-            function Gallery-Button([string]$pattern) {
-              $b=Find-Ui $window {param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $x.Current.IsEnabled -and $x.Current.Name -match $pattern } 25
-              if (!$b) { throw "Installed plugin action not found: $pattern" }
-              return $b
-            }
-            Open-Installed
-            Wait-PluginState 'enabled'
-            Save-Ui $label
-            $label='disabled'
-            Act (Gallery-Button '^(Disable|Turn off|\u505c\u7528|\u7981\u7528)$')
-            Wait-PluginState 'disabled'
-            Stop-Guest
-            $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
-            $window=Find-Main $guest
-            [void](By-Id 'CommunityNavItem' 60)
-            if (Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Navigation:appearance'} 5) { throw 'Skin still active after disabling and restarting' }
-            Save-Ui $label
-            Write-Host 'PASS: disabling in the installed plugin gallery returns the stock shell after restart.'
-          
-            $label='enabled-again'
-            Open-Installed
-            Act (Gallery-Button '^(Enable|Turn on|\u542f\u7528)$')
-            Wait-PluginState 'enabled'
-            Stop-Guest
-            $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
-            $window=Find-Main $guest
-            [void](By-Id 'MacSkin.Navigation:appearance' 60)
-            Save-Ui $label
-            Write-Host 'PASS: re-enabling in the gallery restores MacSkin after restart.'
             $label='tab-switcher'
             $navIssue=$null
             try {
@@ -358,6 +413,67 @@ jobs:
               Save-Ui $label
               Write-Host 'PASS: real library query filters to the known empty state, clears, and built-in tools are reachable.'
             } catch { $searchIssue=$_.Exception.Message; Save-Ui 'library-search-failure'; Write-Warning $searchIssue }
+            $label='installed-gallery'
+            $state=Join-Path $env:LOCALAPPDATA 'TubaWinUi3/Plugins/installed.json'
+            function Plugin-State {
+              $registry=(Get-Content -LiteralPath $state -Raw | ConvertFrom-Json)
+              @($registry | Where-Object Id -eq 'Tubatools.MacSkin') | Select-Object -First 1
+            }
+            function Wait-PluginState([string]$mode) {
+              for ($i=0;$i -lt 25;$i++) {
+                try {
+                  $p=Plugin-State
+                  if ($mode -eq 'removed' -and !$p) { return }
+                  if ($p -and $p.Version -eq '2.1.4' -and (($mode -eq 'enabled') -eq $p.Enabled)) { return }
+                } catch {}
+                Start-Sleep -Seconds 1
+              }
+              throw "Plugin registry did not reach state $mode"
+            }
+            function Open-Installed {
+              $nav=Find-Ui $window { param($x) $x.Current.AutomationId -in @('MacSkin.Navigation:plugins','CommunityNavItem') -and $x.Current.IsEnabled } 25
+              if (!$nav) { throw 'Plugin navigation unavailable' }
+              Act $nav
+              $tab=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'PluginsInstalledTab' -and $x.Current.IsEnabled} 35
+              if (!$tab) {
+                $transform=$null
+                if ($window.TryGetCurrentPattern([Windows.Automation.TransformPattern]::Pattern,[ref]$transform) -and $transform.Current.CanResize) { $transform.Resize(1050,760) }
+                Save-Ui 'gallery-awaiting-catalog'
+                $tab=Find-Ui $window {param($x) $x.Current.AutomationId -eq 'PluginsInstalledTab' -and $x.Current.IsEnabled} 95
+              }
+              if (!$tab) { throw 'Gallery installed tab unavailable after wait and resize; compare stock and skinned evidence' }
+              Act $tab
+              [void](By-Id 'PluginsInstalledList' 30)
+            }
+            function Gallery-Button([string]$pattern) {
+              $b=Find-Ui $window {param($x) $x.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $x.Current.IsEnabled -and $x.Current.Name -match $pattern } 25
+              if (!$b) { throw "Installed plugin action not found: $pattern" }
+              return $b
+            }
+            Open-Installed
+            Wait-PluginState 'enabled'
+            Save-Ui $label
+            $label='disabled'
+            Act (Gallery-Button '^(Disable|Turn off|\u505c\u7528|\u7981\u7528)$')
+            Wait-PluginState 'disabled'
+            Stop-Guest
+            $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+            $window=Find-Main $guest
+            [void](By-Id 'CommunityNavItem' 60)
+            if (Find-Ui $window {param($x) $x.Current.AutomationId -eq 'MacSkin.Navigation:appearance'} 5) { throw 'Skin still active after disabling and restarting' }
+            Save-Ui $label
+            Write-Host 'PASS: disabling in the installed plugin gallery returns the stock shell after restart.'
+          
+            $label='enabled-again'
+            Open-Installed
+            Act (Gallery-Button '^(Enable|Turn on|\u542f\u7528)$')
+            Wait-PluginState 'enabled'
+            Stop-Guest
+            $guest=Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+            $window=Find-Main $guest
+            [void](By-Id 'MacSkin.Navigation:appearance' 60)
+            Save-Ui $label
+            Write-Host 'PASS: re-enabling in the gallery restores MacSkin after restart.'
             $label='uninstall-menu'
             Open-Installed
             $installed=By-Id 'PluginsInstalledList'
@@ -425,7 +541,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: macskin-public-214-${{ matrix.version }}
+          name: macskin-public-214-${{ matrix.version }}-${{ matrix.mode }}
           path: ${{ runner.temp }}/macskin-candidate-evidence
           retention-days: 3
           if-no-files-found: warn
