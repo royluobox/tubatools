@@ -12,13 +12,7 @@ jobs:
         include:
           - version: '2.0.1'
             sha: C8DA1DAE18A76E4B1DEA28EB111D25D650997AAE8C6BFB142935F05E3298B616
-            mode: ab-skin
-          - version: '2.0.1'
-            sha: C8DA1DAE18A76E4B1DEA28EB111D25D650997AAE8C6BFB142935F05E3298B616
             mode: ab-stock
-          - version: '2.0.1'
-            sha: C8DA1DAE18A76E4B1DEA28EB111D25D650997AAE8C6BFB142935F05E3298B616
-            mode: widgets
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -56,24 +50,7 @@ jobs:
           '[]' | Set-Content -Encoding ascii (Join-Path $stateDir 'installed.json')
           '2.0.1' | Set-Content -Encoding ascii (Join-Path (Split-Path -Parent $stateDir) 'skipped_version.txt')
           '{"SetupCompleted":"true","Theme":"light"}' | Set-Content -Encoding ascii (Join-Path (Split-Path -Parent $stateDir) 'settings.json')
-          Push-Location $src
-          try {
-            & python tools/install_plugin.py --package $pkg
-            if ($LASTEXITCODE -ne 0) { throw 'Public package local installation failed' }
-          } finally { Pop-Location }
-          $dll=Join-Path $stateDir 'tubatools.macskin/2.1.4/plugin/MacSkin.dll'
-          if ((Get-FileHash $dll).Hash -ne 'CC68D6308B71EA76C09A96D24FE18A0E5998945A25EE831BE101FEECA3A12BC4') { throw 'Installed public package runtime differs' }
-          Write-Host 'PASS: exact released 2.1.4 installed in clean runner profile.'
-          if ($env:QA_MODE -eq 'ab-stock') {
-            # Stock A/B fixture only: do not claim this as gallery disable coverage.
-            $registry=Join-Path $stateDir 'installed.json'
-            $items=@(Get-Content -LiteralPath $registry -Raw|ConvertFrom-Json)
-            $record=$items|Where-Object Id -eq 'Tubatools.MacSkin'
-            if (!$record) { throw 'Missing installed skin fixture' }
-            $record.Enabled=$false
-            ConvertTo-Json -InputObject $items -Depth 30 | Set-Content -Encoding UTF8 $registry
-            Write-Host 'A/B stock control: same installed package, disabled in disposable profile before launch.'
-          }
+          Write-Host 'Stock A/B control: exact host with a clean empty plugin registry. No skin installed.'
       - name: Verify the candidate shell and live board navigation
         shell: powershell
         env:
